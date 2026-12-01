@@ -1,5 +1,15 @@
 # YouTube Downloader V2.0.2
 
+## V3 Phase 00 audit
+
+The production baseline remains V2.0.2. Phase 00 adds documentation and offline
+characterization tests; it does not implement V3 or fix the documented defects.
+Start with [the Phase 00 report](docs/reports/PHASE_00_IMPLEMENTATION_REPORT.md),
+[test evidence and limitations](docs/reports/BASELINE_TEST_REPORT.md),
+[isolated development setup](docs/reports/DEVELOPMENT_ENVIRONMENT.md), and
+[the owner-provided roadmap](docs/roadmap/V3_ROADMAP.md).
+Confirmed output-collision and lifecycle findings must be reviewed before Phase 01.
+
 
 ## V2.0.2 Patch
 
