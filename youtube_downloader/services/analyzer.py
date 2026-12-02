@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-from typing import Callable
-
 import yt_dlp
 
 from youtube_downloader.core.formats import quality_options_from_formats
+from youtube_downloader.core.errors import LocalDiagnostics
 from youtube_downloader.core.models import AnalysisResult, MediaEntry
+from youtube_downloader.core.operation import CancellationToken
 from youtube_downloader.services.dependencies import DependencyService
 
 
@@ -13,7 +13,9 @@ class MediaAnalyzer:
     def __init__(self, dependencies: DependencyService | None = None):
         self.dependencies = dependencies or DependencyService()
 
-    def analyze(self, url: str) -> AnalysisResult:
+    def analyze(self, url: str, *, token: CancellationToken | None = None) -> AnalysisResult:
+        cancellation = token or CancellationToken()
+        cancellation.check()
         base_opts = self._base_options()
         base_opts.update({
             "quiet": True,
@@ -23,8 +25,14 @@ class MediaAnalyzer:
             "ignoreerrors": False,
         })
 
-        with yt_dlp.YoutubeDL(base_opts) as ydl:
-            info = ydl.extract_info(url, download=False)
+        cancellation.check()
+        try:
+            with yt_dlp.YoutubeDL(base_opts) as ydl:
+                info = ydl.extract_info(url, download=False)
+        except Exception:
+            cancellation.check()
+            raise
+        cancellation.check()
 
         if not info:
             raise RuntimeError("Video bilgisi alınamadı.")
@@ -35,7 +43,10 @@ class MediaAnalyzer:
                 raise RuntimeError("Playlist boş veya erişilebilir video bulunamadı.")
 
             # Fetch the first accessible entry fully to provide real quality choices.
-            detailed = self.analyze_single(entries[0].url)
+            cancellation.check()
+            detailed = (self.analyze_single(entries[0].url, token=cancellation)
+                        if token is not None else self.analyze_single(entries[0].url))
+            cancellation.check()
             return AnalysisResult(
                 source_url=url,
                 title=info.get("title") or "Playlist",
@@ -52,7 +63,9 @@ class MediaAnalyzer:
 
         return self._analysis_from_single(url, info)
 
-    def analyze_single(self, url: str) -> AnalysisResult:
+    def analyze_single(self, url: str, *, token: CancellationToken | None = None) -> AnalysisResult:
+        cancellation = token or CancellationToken()
+        cancellation.check()
         opts = self._base_options()
         opts.update({
             "quiet": True,
@@ -61,8 +74,14 @@ class MediaAnalyzer:
             "noplaylist": True,
             "ignoreerrors": False,
         })
-        with yt_dlp.YoutubeDL(opts) as ydl:
-            info = ydl.extract_info(url, download=False)
+        cancellation.check()
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(url, download=False)
+        except Exception:
+            cancellation.check()
+            raise
+        cancellation.check()
         if not info:
             raise RuntimeError("Video bilgisi alınamadı.")
         return self._analysis_from_single(url, info)
@@ -82,6 +101,7 @@ class MediaAnalyzer:
 
     def _base_options(self) -> dict:
         opts: dict = {
+            "logger": LocalDiagnostics(),
             "socket_timeout": 20,
             "extractor_retries": 3,
             "retries": 5,

@@ -1,13 +1,14 @@
-"""Offline Phase 00 observations, NOT acceptance tests for safe V3 behavior.
+"""Offline audit reproductions: Phase 01 safety cases plus remaining observations.
 
-These tests deliberately record current defects. A passing observation means the
-defect was reproduced; Phase 01/02 must replace it with the desired safety test.
+Corrected Phase 01 cases now assert intended safety. Remaining ``observed_eng``
+cases record future-phase defects and are not V3 acceptance evidence.
 All filesystem mutations are confined to pytest temporary directories. No real
 media, browser profile, authenticated session, or external service is accessed.
 """
 
 from dataclasses import replace
 from pathlib import Path
+import subprocess
 
 import pytest
 from yt_dlp import YoutubeDL
@@ -51,6 +52,11 @@ def fake_extraction(monkeypatch, extract):
     class FakeYoutubeDL:
         def __init__(self, opts):
             self.opts = opts
+            self.postprocessors = []
+
+        def add_post_processor(self, processor, when):
+            assert when == "after_move"
+            self.postprocessors.append(processor)
 
         def __enter__(self):
             return self
@@ -59,57 +65,61 @@ def fake_extraction(monkeypatch, extract):
             return False
 
         def extract_info(self, url, download):
-            return extract(self.opts)
+            info = extract(self.opts)
+            if info and info.get("filepath"):
+                for processor in self.postprocessors:
+                    processor.record(info)
+            return info
 
     monkeypatch.setattr("youtube_downloader.services.downloader.yt_dlp.YoutubeDL", FakeYoutubeDL)
 
 
 @pytest.mark.parametrize("suffix", [".webm", ".mp4"])
-def test_observed_data_001_conversion_removes_existing_sibling_or_backup(tmp_path, monkeypatch, suffix):
+def test_data_001_conversion_preserves_existing_sibling_and_backup(tmp_path, monkeypatch, suffix):
     source = tmp_path / f"synthetic{suffix}"
     source.write_bytes(b"synthetic input")
     other = source.with_suffix(".mp4") if suffix == ".webm" else source.with_suffix(".mp4.old")
     other.write_bytes(b"synthetic pre-existing owner data")
     service = CompatibilityService("mock-ffmpeg", "mock-ffprobe")
-    probes = iter([ProbeResult("matroska,webm", "vp9", "opus"), ProbeResult("mp4", "h264", "aac")])
-    monkeypatch.setattr(service.probe_service, "probe", lambda path: next(probes))
-
-    class FakeProcess:
-        returncode = 0
-
-        def __init__(self, command, **kwargs):
-            Path(command[-1]).write_bytes(b"synthetic converted output")
-
-        def communicate(self):
-            return "", ""
-
-    monkeypatch.setattr("youtube_downloader.services.compatibility.subprocess.Popen", FakeProcess)
+    probes = iter([ProbeResult("matroska,webm", "vp9", "opus", 64, 64, 10, .2, 44100, 1),
+                   ProbeResult("mp4", "h264", "aac", 64, 64, 10, .2, 44100, 1)])
+    monkeypatch.setattr(service.probe_service, "probe", lambda path, **kwargs: next(probes))
+    def convert(command, token=None, **kwargs):
+        Path(command[-1]).write_bytes(b"synthetic converted output")
+        return subprocess.CompletedProcess(command, 0, "", "")
+    monkeypatch.setattr("youtube_downloader.services.compatibility.run_owned", convert)
     output, _, converted = service.ensure_universal_mp4(source)
     assert converted and output.read_bytes() == b"synthetic converted output"
-    # Characterizes loss of pre-existing data, not desired acceptance behavior.
-    assert not other.exists() or other.read_bytes() != b"synthetic pre-existing owner data"
+    assert source.read_bytes() == b"synthetic input"
+    assert other.read_bytes() == b"synthetic pre-existing owner data"
 
 
-def test_observed_data_002_original_candidate_precedes_completed_audio(tmp_path):
+def test_data_002_stale_original_and_completed_audio_are_not_adopted(tmp_path, backend, monkeypatch):
     original = tmp_path / "synthetic [id].webm"
     final = original.with_suffix(".mp3")
     original.write_bytes(b"synthetic unprocessed stream")
     final.write_bytes(b"synthetic completed audio")
     request = DownloadRequest("https://example.invalid", tmp_path, MediaType.AUDIO)
-    assert YtDlpBackend._resolve_final_path(request, original, {}) == original
+    fake_extraction(monkeypatch, lambda opts: {"filepath": str(original)})
+    result = backend.download(request)
+    assert not result.success and not result.output_validated
+    assert original.read_bytes() == b"synthetic unprocessed stream"
+    assert final.read_bytes() == b"synthetic completed audio"
 
 
-def test_observed_data_002_temporary_candidate_can_be_reported_success(backend, request_for, monkeypatch):
+def test_data_002_temporary_candidate_is_not_success(backend, request_for, monkeypatch):
     part = request_for.output_dir / "synthetic.part"
     part.write_bytes(b"synthetic incomplete stream")
     fake_extraction(monkeypatch, lambda opts: {"title": "Synthetic", "filepath": str(part)})
     result = backend.download(request_for)
-    assert result.success and result.output_path == part
+    assert not result.success and not result.output_validated
+    assert part.read_bytes() == b"synthetic incomplete stream"
 
 
-def test_observed_eng_001_empty_batch_is_completed():
+def test_eng_001_empty_batch_is_failed():
     result = summarize_results([])
-    assert result.state is BatchState.COMPLETED and not result.successes
+    assert result.state is BatchState.FAILED
+    assert not result.successes and not result.failures and not result.cancelled
 
 
 def test_empty_extractor_response_without_output_is_rejected(backend, request_for, monkeypatch):
@@ -118,15 +128,15 @@ def test_empty_extractor_response_without_output_is_rejected(backend, request_fo
 
 
 @pytest.mark.parametrize("audio", [None, "aac"])
-def test_observed_eng_002_no_video_stream_is_accepted(audio):
-    assert ProbeResult("mov,mp4,m4a,3gp,3g2,mj2", None, audio).is_universal_mp4
+def test_eng_002_no_video_stream_is_rejected(audio):
+    assert not ProbeResult("mov,mp4,m4a,3gp,3g2,mj2", None, audio).is_universal_mp4
 
 
-def test_observed_stab_003_output_directory_error_escapes_result(backend, request_for, tmp_path):
+def test_stab_003_output_directory_error_returns_failure(backend, request_for, tmp_path):
     parent_file = tmp_path / "synthetic-file"
     parent_file.write_bytes(b"synthetic")
-    with pytest.raises(OSError):
-        backend.download(replace(request_for, output_dir=parent_file / "child"))
+    result = backend.download(replace(request_for, output_dir=parent_file / "child"))
+    assert not result.success and result.error_code
 
 
 def test_observed_eng_003_analysis_does_not_share_explicit_cookie_option(backend, request_for):
@@ -183,29 +193,31 @@ def test_observed_eng_005_original_and_best_profiles_select_identically(request_
 
 
 def test_observed_eng_006_processing_progress_is_already_100(backend, request_for, monkeypatch):
-    output = request_for.output_dir / "synthetic.webm"
-    output.write_bytes(b"synthetic complete output")
     progress = []
 
     def extract(opts):
+        output = Path(opts["paths"]["home"]) / "synthetic.webm"
+        output.write_bytes(b"synthetic complete output")
         opts["progress_hooks"][0]({"status": "finished", "filename": str(output)})
         opts["postprocessor_hooks"][0]({"status": "started", "info_dict": {"filepath": str(output)}})
         return {"filepath": str(output)}
 
     fake_extraction(monkeypatch, extract)
+    monkeypatch.setattr("youtube_downloader.services.media_probe.MediaProbeService.probe",
+                        lambda *args, **kwargs: ProbeResult("webm", "vp9", None, 64, 64, 10, .2))
     assert backend.download(request_for, progress.append).success
     assert all(item.percent == 100 for item in progress)
     assert progress[1].status == "Son işlem uygulanıyor"
 
 
-def test_observed_stab_002_cancel_after_last_hook_can_still_report_success(backend, request_for, monkeypatch):
-    output = request_for.output_dir / "synthetic.webm"
-    output.write_bytes(b"synthetic complete output")
+def test_stab_002_cancel_after_last_hook_prevents_success(backend, request_for, monkeypatch):
 
     def extract(opts):
+        output = Path(opts["paths"]["home"]) / "synthetic.webm"
+        output.write_bytes(b"synthetic complete output")
         backend.cancel()
         return {"filepath": str(output)}
 
     fake_extraction(monkeypatch, extract)
     result = backend.download(request_for)
-    assert backend.cancelled and result.success
+    assert backend.cancelled and not result.success and result.error_code == "cancelled"

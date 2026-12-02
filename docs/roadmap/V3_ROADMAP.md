@@ -1,6 +1,6 @@
 # V3 development roadmap
 
-Owner roadmap preserved, 2026-12-01. Phase 00 baseline: `536e764c06f1493ae9fdc5678dc130338261dcca`. No phase after 00 is implemented or approved by this document. [Acceptance criteria](PHASE_ACCEPTANCE_CRITERIA.md) define the evidence gate; [debt register](../audits/TECHNICAL_DEBT_REGISTER.md) prioritizes concrete work.
+Production baseline `536e764c06f1493ae9fdc5678dc130338261dcca`. The owner approved Phase 01 and moved the minimum DEP-001 preservation work into its scope. The [Phase 01 report](../reports/PHASE_01_IMPLEMENTATION_REPORT.md), [acceptance criteria](PHASE_ACCEPTANCE_CRITERIA.md) and [debt register](../audits/TECHNICAL_DEBT_REGISTER.md) track the evidence and open work.
 
 Global constraints: retain PySide6, current source and functionality; local-first/free/ad-free/account-free; no mandatory server, telemetry, analytics, payment system or access-control bypass. Separate incremental commits and reviewable tests; never reset the immutable checkpoint. Each phase is completed only after its deliverables, required tests, documented platform limitations and owner review. Restore a previous implementation by a reviewed revert on development, preserving user data; database/component rollback has additional rules below.
 
@@ -15,12 +15,12 @@ Global constraints: retain PySide6, current source and functionality; local-firs
 
 ## Phase 01 — Critical Stability & Data Safety
 
-- Objective/scope: collision-safe owned outputs, authoritative completed-file discovery, stream validation, worker terminal signals, cancellation, bounded safe shutdown, exception boundaries and regressions.
+- Objective/scope: collision-safe owned outputs, authoritative completed-file discovery, stream validation, worker terminal signals, cancellation, safe shutdown, exception boundaries and regressions. The owner advanced minimum DEP-001 staging, binary preservation, validation and ordinary rollback into this phase.
 - Exclusions: engine replacement, persistence, quality redesign, UI redesign and automatic updates.
-- Dependencies/modules: approved 00; compatibility/media_probe/downloader/results, workers, main_window.
-- Deliverables: safe file lifecycle and worker contracts with regression suite for DATA-001/002, ENG-001/002, STAB-001/002/003/004.
+- Dependencies/modules: approved 00, compatibility/media_probe/downloader/results, workers, main_window and dependency_repair.
+- Deliverables: safe file lifecycle, worker contracts and repair rollback with regressions for DATA-001/002, ENG-001/002, STAB-001/002/003/004 and the limited DEP-001 subset.
 - Risks/rollback: mistaken source ownership, same-path replacement and Qt teardown deadlock; test failures before/after promotion. Revert code changes with existing downloads untouched and no automatic cleanup of unknown artifacts.
-- Gate: no user-owned sentinel overwrite/deletion; every operation settles exactly once; repeated cancel/close leaves no owned thread/process. See acceptance matrix.
+- Gate: owner sentinels survive, accepted operations settle exactly once and cancellation reaps direct app-owned children. Deferred close keeps the GUI responsive while embedded work returns to a checkpoint. Failed repair preserves or restores the prior files and reports any incomplete rollback. See the acceptance matrix.
 
 ## Phase 02 — Download Engine V2
 
@@ -37,6 +37,7 @@ Global constraints: retain PySide6, current source and functionality; local-firs
 - Exclusions: UI redesign, automatic account/network services and production distribution publication.
 - Dependencies/modules: 01 ownership and 02 engine/config boundary; dependencies/repair, new engine_manager/update_service and engine adapter.
 - Deliverables: managed standalone adapter and staged update transaction only after signed/provenance policy and adapter contract are validated; offline fallback to known-good engine.
+- Remaining DEP-001 scope: crash recovery and whole-set activation via versioned component generations, external-reader isolation, supported OS strategies and authenticated update provenance.
 - Risks/rollback: executing untrusted bytes, mismatched EJS/runtime, mixed FFmpeg pair and executable locks. Retain previous complete version; atomic pointer rollback; never replace running binaries in place.
 - Gate: bad hash/version/probe/interruption never activates an invalid install; parallel updates serialize; both platforms have evidence or explicit non-support.
 
@@ -112,8 +113,8 @@ Global constraints: retain PySide6, current source and functionality; local-firs
 - Risks/rollback: artifact substitution, Qt licensing gaps, AV heuristic false positives and updater downgrade. Promote exact verified digest, keep prior signed distribution; no destructive data downgrade.
 - Gate: reproducible clean builds or documented nondeterminism, native packaged smoke, license obligations fulfilled and owner publication approval.
 
-## Separate audit recommendations (owner sequence unchanged)
+## Separate audit recommendations
 
-1. DEP-001 repair rollback is Phase 03 by topic, but it can overwrite working binaries. Owner should either approve moving its minimal safety transaction to Phase 01 or disable/restrict repair operationally until 03. Phase 00 changes neither runtime behavior nor roadmap order.
+1. The owner approved the limited DEP-001 file-preservation adjustment above. Phase 03 retains component generation management and recovery from abrupt process or power loss.
 2. Resolve BUILD-001 artifact licensing and establish minimal non-release CI before distributing any interim build; Phase 11 remains final distribution work. Early CI changes require separate review and were not added here.
 3. Add tests with every implementation phase. Phase 10 expands evidence; it does not postpone data-safety tests.

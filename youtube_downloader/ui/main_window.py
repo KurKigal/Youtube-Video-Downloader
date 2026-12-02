@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import os
+from dataclasses import dataclass
 from pathlib import Path
+from uuid import uuid4
 
-from PySide6.QtCore import Qt, QThread, QTimer
+from PySide6.QtCore import QEvent, Qt, QThread, QTimer, Signal, Slot
 from PySide6.QtGui import QFont, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -28,14 +30,18 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from youtube_downloader.core.errors import ErrorCode, classify_error
+from youtube_downloader.core.errors import ErrorCode, classify_error, redact_technical_detail
+from youtube_downloader.core.operation import CancellationToken
 from youtube_downloader.core.results import BatchState, summarize_results
 from youtube_downloader.core.models import AudioFormat, DownloadRequest, MediaType, VideoProfile
 from youtube_downloader.services.analyzer import MediaAnalyzer
 from youtube_downloader.services.dependencies import DependencyService
 from youtube_downloader.services.dependency_repair import DependencyRepairService
 from youtube_downloader.services.downloader import YtDlpBackend
-from youtube_downloader.ui.workers import AnalysisWorker, DependencyRepairWorker, DownloadWorker
+from youtube_downloader.ui.workers import (
+    AnalysisWorker, DependencyRepairWorker, DownloadWorker,
+    OperationKind, OperationOutcome, OperationState,
+)
 
 
 APP_STYLE = """
@@ -254,7 +260,19 @@ class ThumbnailLabel(QLabel):
         )
 
 
+@dataclass(slots=True)
+class ActiveOperation:
+    operation_id: str
+    kind: OperationKind
+    token: CancellationToken
+    thread: QThread | None = None
+    worker: object = None
+    terminal: OperationOutcome | None = None
+
+
 class MainWindow(QMainWindow):
+    operation_settled = Signal(object)
+
     def __init__(self):
         super().__init__()
         self.setWindowTitle("YouTube Downloader V2")
@@ -266,12 +284,11 @@ class MainWindow(QMainWindow):
         self.backend = YtDlpBackend(self.dependencies)
         self.repair_service = DependencyRepairService(self.dependencies)
         self.analysis = None
-        self.analysis_thread: QThread | None = None
-        self.analysis_worker = None
-        self.download_thread: QThread | None = None
-        self.download_worker = None
-        self.repair_thread: QThread | None = None
-        self.repair_worker = None
+        self._active_operation: ActiveOperation | None = None
+        self._last_operation_outcome: OperationOutcome | None = None
+        self._closing = False
+        self._close_prompt_open = False
+        self._pending_presentation: OperationOutcome | None = None
         self._startup_repair_prompt_shown = False
         self._retry_action_after_repair: str | None = None
         self._dependency_statuses = {}
@@ -281,6 +298,7 @@ class MainWindow(QMainWindow):
 
         self._build_ui()
         self._refresh_dependencies()
+        QApplication.instance().installEventFilter(self)
 
     def _build_ui(self) -> None:
         scroll = QScrollArea()
@@ -579,6 +597,143 @@ class MainWindow(QMainWindow):
         self.engine_label.style().polish(self.engine_label)
         return missing
 
+    def _can_start_operation(self) -> bool:
+        return self._active_operation is None and not self._closing and not self._close_prompt_open
+
+    def _sync_operation_controls(self) -> None:
+        idle = self._can_start_operation()
+        self.url_input.setEnabled(idle)
+        self.analyze_button.setEnabled(idle)
+        self.options_card.setEnabled(idle)
+        self.playlist_card.setEnabled(idle)
+        self.download_button.setEnabled(idle and self.analysis is not None)
+        active = self._active_operation
+        self.cancel_button.setEnabled(bool(active and active.terminal is None
+                                           and not active.token.cancelled and not self._closing))
+
+    def _start_operation(self, kind: OperationKind, factory) -> bool:
+        if not self._can_start_operation():
+            return False
+        active = ActiveOperation(uuid4().hex, kind, CancellationToken())
+        self._active_operation = active
+        self._sync_operation_controls()
+        try:
+            thread = QThread(self)
+            active.thread = thread
+            worker = factory(active.operation_id, active.token)
+            active.worker = worker
+            worker.moveToThread(thread)
+            # started is emitted by the new native thread. Explicit delivery also
+            # preserves affinity for Python subclasses overriding a Qt slot.
+            thread.started.connect(worker.run, Qt.ConnectionType.DirectConnection)
+            worker.progress.connect(self._operation_progress, Qt.ConnectionType.QueuedConnection)
+            worker.terminal.connect(self._operation_terminal, Qt.ConnectionType.QueuedConnection)
+            # quit() is thread-safe; no GUI event is required to let the worker exit.
+            worker.terminal.connect(thread.quit, Qt.ConnectionType.DirectConnection)
+            thread.finished.connect(worker.deleteLater)
+            thread.finished.connect(self._operation_thread_finished, Qt.ConnectionType.QueuedConnection)
+            thread.start()
+            return True
+        except Exception as exc:
+            active.terminal = OperationOutcome(active.operation_id, kind, OperationState.FAILED, error=exc)
+            if active.thread is not None and active.thread.isRunning():
+                active.token.cancel()
+                active.thread.quit()
+                return False  # retain ownership until native completion
+            self._finish_stopped_operation(active.operation_id)
+            return False
+
+    @Slot(str, object)
+    def _operation_progress(self, operation_id: str, progress) -> None:
+        active = self._active_operation
+        if (active is None or operation_id != active.operation_id or active.terminal is not None
+                or active.token.cancelled or self._closing):
+            return
+        if active.kind is OperationKind.REPAIR:
+            self._repair_progress(progress)
+        elif active.kind is OperationKind.DOWNLOAD:
+            self._download_progress(progress)
+
+    @Slot(object)
+    def _operation_terminal(self, outcome: OperationOutcome) -> None:
+        active = self._active_operation
+        if active is None or outcome.operation_id != active.operation_id or active.terminal is not None:
+            return
+        active.terminal = outcome
+        self._sync_operation_controls()
+
+    @Slot()
+    def _operation_thread_finished(self) -> None:
+        active = self._active_operation
+        if active is None or self.sender() is not active.thread:
+            return
+        self._finish_stopped_operation(active.operation_id)
+
+    def _finish_stopped_operation(self, operation_id: str) -> None:
+        active = self._active_operation
+        if active is None or active.operation_id != operation_id:
+            return
+        if active.thread is not None and not active.thread.wait(0):
+            # finished may precede native thread-local cleanup. Poll without blocking Qt.
+            QTimer.singleShot(10, lambda: self._finish_stopped_operation(operation_id))
+            return
+        outcome = active.terminal or getattr(active.worker, "outcome", None)
+        if outcome is None:
+            outcome = OperationOutcome(operation_id, active.kind, OperationState.FAILED,
+                                       error=RuntimeError("Worker exited without a terminal outcome"))
+        self._active_operation = None
+        if active.thread is not None:
+            active.thread.deleteLater()
+        self._last_operation_outcome = outcome
+        self._sync_operation_controls()
+        self.operation_settled.emit(outcome)
+        if self._active_operation is not None or self._last_operation_outcome is not outcome:
+            return  # a synchronous subscriber accepted newer work
+        if self._closing:
+            self._retry_action_after_repair = None
+            QTimer.singleShot(0, self.close)
+        elif self._close_prompt_open:
+            self._pending_presentation = outcome
+        else:
+            self._present_operation_outcome(outcome)
+
+    def _present_operation_outcome(self, outcome: OperationOutcome) -> None:
+        try:
+            if outcome.kind is OperationKind.DOWNLOAD:
+                if outcome.error is not None:
+                    error = classify_error(outcome.error)
+                    self.status_label.setText("İndirme başarısız")
+                    self.progress.setRange(0, 100)
+                    self.progress.setValue(0)
+                    self.progress_percent.setText("0%")
+                    self.progress_item.setText(error.user_message)
+                    self.progress_detail.setText(error.technical_message)
+                else:
+                    self._download_finished(list(outcome.payload or ()))
+            elif outcome.state is OperationState.CANCELLED:
+                self._retry_action_after_repair = None
+                self.progress.setRange(0, 100)
+                self.progress_percent.setText("İptal")
+                self.status_label.setText("İşlem iptal edildi")
+                self.progress_item.setText("İşlem durduruldu; kullanıcı dosyaları korundu")
+                self.progress_detail.clear()
+            elif outcome.kind is OperationKind.ANALYSIS and outcome.state is OperationState.COMPLETED:
+                self._analysis_finished(*outcome.payload)
+            elif outcome.kind is OperationKind.REPAIR and outcome.payload is not None:
+                self._repair_finished(outcome.payload)
+            elif outcome.kind is OperationKind.ANALYSIS:
+                self._analysis_failed(outcome.error or RuntimeError("Analysis failed"))
+            else:
+                self._repair_failed(outcome.error or RuntimeError("Operation failed"))
+        except Exception as exc:
+            # Presentation failure cannot retain a finished thread or change committed files.
+            error = classify_error(exc)
+            self.status_label.setText("Sonuç gösterilemedi")
+            self.progress_item.setText(error.user_message)
+            self.progress_detail.setText(error.technical_message)
+        finally:
+            self._sync_operation_controls()
+
     def _missing_runtime_components(self) -> set[str]:
         self._refresh_dependencies()
         return {
@@ -587,7 +742,7 @@ class MainWindow(QMainWindow):
         }
 
     def maybe_offer_dependency_repair(self) -> None:
-        if self._startup_repair_prompt_shown or os.name != "nt":
+        if not self._can_start_operation() or self._startup_repair_prompt_shown or os.name != "nt":
             return
         self._startup_repair_prompt_shown = True
         missing = self._missing_runtime_components()
@@ -612,6 +767,8 @@ class MainWindow(QMainWindow):
         retry_action: str | None = None,
         technical_detail: str = "",
     ) -> bool:
+        if not self._can_start_operation():
+            return False
         if os.name != "nt":
             QMessageBox.warning(self, title, message)
             return False
@@ -625,7 +782,7 @@ class MainWindow(QMainWindow):
             "%LOCALAPPDATA%\\YouTube-Downloader-V2\\bin klasörüne yerleştirir."
         )
         if technical_detail:
-            box.setDetailedText(technical_detail[:5000])
+            box.setDetailedText(redact_technical_detail(technical_detail))
         install_button = box.addButton("Otomatik Kur / Onar", QMessageBox.ButtonRole.AcceptRole)
         box.addButton("Şimdi Değil", QMessageBox.ButtonRole.RejectRole)
         box.exec()
@@ -635,7 +792,7 @@ class MainWindow(QMainWindow):
         return False
 
     def _start_dependency_repair(self, components: set[str], retry_action: str | None = None) -> None:
-        if self.repair_thread and self.repair_thread.isRunning():
+        if not self._can_start_operation():
             return
 
         self._retry_action_after_repair = retry_action
@@ -653,21 +810,11 @@ class MainWindow(QMainWindow):
         self.progress.setValue(0)
         self.progress_percent.setText("0%")
 
-        thread = QThread(self)
-        worker = DependencyRepairWorker(self.repair_service, set(components))
-        worker.moveToThread(thread)
-        thread.started.connect(worker.run)
-        worker.progress.connect(self._repair_progress)
-        worker.finished.connect(self._repair_finished)
-        worker.failed.connect(self._repair_failed)
-        worker.finished.connect(thread.quit)
-        worker.failed.connect(thread.quit)
-        thread.finished.connect(worker.deleteLater)
-        thread.finished.connect(thread.deleteLater)
-        thread.finished.connect(self._clear_repair_worker)
-        self.repair_thread = thread
-        self.repair_worker = worker
-        thread.start()
+        self._start_operation(
+            OperationKind.REPAIR,
+            lambda operation_id, token: DependencyRepairWorker(
+                self.repair_service, set(components), operation_id, token),
+        )
 
     def _repair_progress(self, progress) -> None:
         self.status_label.setText(f"{progress.component} hazırlanıyor")
@@ -688,13 +835,14 @@ class MainWindow(QMainWindow):
             self.progress.setValue(100)
             self.progress_percent.setText("100%")
             installed = ", ".join(result.installed) or "Bileşenler"
-            self.progress_detail.setText(f"Hazır: {installed}")
+            detail = redact_technical_detail(result.details) if result.details else ""
+            self.progress_detail.setText(f"Hazır: {installed}" + (f" · {detail[:240]}" if detail else ""))
             retry = self._retry_action_after_repair
             self._retry_action_after_repair = None
             if retry == "download":
-                QTimer.singleShot(150, self.start_download)
+                self._schedule_retry("download", 150)
             elif retry == "analyze":
-                QTimer.singleShot(150, self.analyze_url)
+                self._schedule_retry("analyze", 150)
             elif not missing:
                 QMessageBox.information(self, "Bileşenler hazır", "Gerekli sistem bileşenleri başarıyla kuruldu ve doğrulandı.")
             return
@@ -708,7 +856,8 @@ class MainWindow(QMainWindow):
         box.setWindowTitle("Kurulum tamamlanamadı")
         box.setText("Gerekli bileşenlerden bazıları otomatik olarak kurulamadı.")
         if result.details:
-            box.setDetailedText(result.details[:5000])
+            box.setInformativeText(redact_technical_detail(result.details)[:800])
+            box.setDetailedText(redact_technical_detail(result.details))
         box.exec()
 
     def _repair_failed(self, exc) -> None:
@@ -722,12 +871,8 @@ class MainWindow(QMainWindow):
         box.setIcon(QMessageBox.Icon.Critical)
         box.setWindowTitle("Kurulum hatası")
         box.setText("Sistem bileşenleri kurulurken beklenmeyen bir hata oluştu.")
-        box.setDetailedText(str(exc)[:5000])
+        box.setDetailedText(redact_technical_detail(exc))
         box.exec()
-
-    def _clear_repair_worker(self) -> None:
-        self.repair_worker = None
-        self.repair_thread = None
 
     def _sync_option_visibility(self) -> None:
         is_audio = self.media_type.currentData() is MediaType.AUDIO
@@ -747,6 +892,8 @@ class MainWindow(QMainWindow):
                 item.setCheckState(state)
 
     def choose_folder(self) -> None:
+        if not self._can_start_operation():
+            return
         selected = QFileDialog.getExistingDirectory(self, "Kayıt klasörü", str(self.save_path))
         if selected:
             self.save_path = Path(selected)
@@ -754,11 +901,14 @@ class MainWindow(QMainWindow):
             self.path_display.setToolTip(str(self.save_path))
 
     def analyze_url(self) -> None:
+        if not self._can_start_operation():
+            return
         url = self.url_input.text().strip()
         if not url:
             QMessageBox.warning(self, "Bağlantı gerekli", "Önce bir YouTube bağlantısı gir.")
             return
 
+        self.analysis = None
         self.analyze_button.setEnabled(False)
         self.download_button.setEnabled(False)
         self.status_label.setText("Video analiz ediliyor…")
@@ -767,20 +917,10 @@ class MainWindow(QMainWindow):
         self.progress_percent.setText("…")
         self.progress.setRange(0, 0)
 
-        thread = QThread(self)
-        worker = AnalysisWorker(self.analyzer, url)
-        worker.moveToThread(thread)
-        thread.started.connect(worker.run)
-        worker.finished.connect(self._analysis_finished)
-        worker.failed.connect(self._analysis_failed)
-        worker.finished.connect(thread.quit)
-        worker.failed.connect(thread.quit)
-        thread.finished.connect(worker.deleteLater)
-        thread.finished.connect(thread.deleteLater)
-        self.analysis_thread = thread
-        self.analysis_worker = worker
-        thread.finished.connect(self._clear_analysis_worker)
-        thread.start()
+        self._start_operation(
+            OperationKind.ANALYSIS,
+            lambda operation_id, token: AnalysisWorker(self.analyzer, url, operation_id, token),
+        )
 
     def _analysis_finished(self, result, thumbnail_bytes) -> None:
         self.analysis = result
@@ -858,10 +998,15 @@ class MainWindow(QMainWindow):
         box.exec()
 
     def start_download(self) -> None:
-        if not self.analysis:
+        if not self._can_start_operation() or not self.analysis:
             return
 
-        missing_media = self._missing_runtime_components().intersection({"FFmpeg", "FFprobe"})
+        try:
+            missing_media = self._missing_runtime_components().intersection({"FFmpeg", "FFprobe"})
+        except Exception as exc:
+            self._analysis_failed(exc)
+            self._sync_operation_controls()
+            return
         if missing_media:
             self._ask_dependency_repair(
                 {"FFmpeg", "FFprobe"},
@@ -906,7 +1051,6 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "İndirilecek video yok", "Playlist içinde seçili bir video bulunamadı.")
             return
 
-        self.backend.reset_cancel()
         self.download_button.setEnabled(False)
         self.analyze_button.setEnabled(False)
         self.cancel_button.setEnabled(True)
@@ -920,19 +1064,10 @@ class MainWindow(QMainWindow):
             self.progress_item.setText(self.analysis.title)
         self.progress_detail.clear()
 
-        thread = QThread(self)
-        worker = DownloadWorker(self.backend, requests)
-        worker.moveToThread(thread)
-        thread.started.connect(worker.run)
-        worker.progress.connect(self._download_progress)
-        worker.finished.connect(self._download_finished)
-        worker.finished.connect(thread.quit)
-        thread.finished.connect(worker.deleteLater)
-        thread.finished.connect(thread.deleteLater)
-        self.download_thread = thread
-        self.download_worker = worker
-        thread.finished.connect(self._clear_download_worker)
-        thread.start()
+        self._start_operation(
+            OperationKind.DOWNLOAD,
+            lambda operation_id, token: DownloadWorker(self.backend, requests, operation_id, token),
+        )
 
     def _download_progress(self, progress) -> None:
         percent = max(0, min(int(progress.percent), 100))
@@ -955,6 +1090,15 @@ class MainWindow(QMainWindow):
         summary = summarize_results(results)
         successes = list(summary.successes)
         failures = list(summary.failures)
+        cancelled = list(summary.cancelled)
+
+        if not results:
+            self.status_label.setText("İndirme başlatılamadı")
+            self.progress.setValue(0)
+            self.progress_percent.setText("0%")
+            self.progress_item.setText("İndirilecek görev bulunamadı")
+            self.progress_detail.clear()
+            return
 
         if summary.state is BatchState.CANCELLED:
             self.status_label.setText("İndirme iptal edildi")
@@ -983,8 +1127,17 @@ class MainWindow(QMainWindow):
             return
 
         if summary.state is BatchState.PARTIAL:
-            self.status_label.setText(f"Kısmen tamamlandı · {len(successes)} başarılı, {len(failures)} hata")
-            self.progress_item.setText("Bazı videolar indirilemedi")
+            counts = [f"{len(successes)} başarılı"]
+            if failures:
+                counts.append(f"{len(failures)} hata")
+            if cancelled:
+                counts.append(f"{len(cancelled)} iptal")
+            self.status_label.setText("Kısmen tamamlandı · " + ", ".join(counts))
+            self.progress_percent.setText("Kısmi")
+            self.progress_item.setText("Tamamlanan dosyalar korundu")
+            if not failures:
+                self.progress_detail.setText(f"{len(cancelled)} öğe iptal edildi")
+                return
         else:
             self.status_label.setText("İndirme başarısız")
             self.progress.setValue(0)
@@ -1026,7 +1179,7 @@ class MainWindow(QMainWindow):
         box.setText("\n".join(error_lines))
         details = "\n\n".join(item.error_detail or "" for item in failures if item.error_detail)
         if details:
-            box.setDetailedText(details[:5000])
+            box.setDetailedText(redact_technical_detail(details))
         box.exec()
 
     def _show_media_component_failure(self, result) -> None:
@@ -1038,7 +1191,7 @@ class MainWindow(QMainWindow):
             "Bileşenleri otomatik olarak onarabilir veya aynı indirmeyi tekrar deneyebilirsiniz."
         )
         if result.error_detail:
-            box.setDetailedText(result.error_detail[:5000])
+            box.setDetailedText(redact_technical_detail(result.error_detail))
         repair_button = box.addButton("Bileşenleri Onar", QMessageBox.ButtonRole.AcceptRole)
         retry_button = box.addButton("Tekrar Dene", QMessageBox.ButtonRole.ActionRole)
         box.addButton("Kapat", QMessageBox.ButtonRole.RejectRole)
@@ -1046,21 +1199,83 @@ class MainWindow(QMainWindow):
         if box.clickedButton() == repair_button:
             self._start_dependency_repair({"FFmpeg", "FFprobe"}, retry_action="download")
         elif box.clickedButton() == retry_button:
-            QTimer.singleShot(100, self.start_download)
+            self._schedule_retry("download")
+
+    def _schedule_retry(self, action: str, delay: int = 100) -> None:
+        completed = self._last_operation_outcome
+
+        def retry_if_current():
+            if self._last_operation_outcome is not completed or not self._can_start_operation():
+                return
+            if action == "download":
+                self.start_download()
+            elif action == "analyze":
+                self.analyze_url()
+
+        QTimer.singleShot(delay, self, retry_if_current)
 
     def cancel_download(self) -> None:
-        self.backend.cancel()
-        self.cancel_button.setEnabled(False)
+        active = self._active_operation
+        if active is None or active.terminal is not None:
+            return
+        active.token.cancel()
+        self._sync_operation_controls()
         self.status_label.setText("İptal ediliyor…")
-        self.progress_detail.setText("Aktif işlem güvenli şekilde durduruluyor")
+        self.progress_detail.setText("Etkin işlem durduruluyor; gömülü motorun yanıtı beklenebilir")
 
-    def _clear_analysis_worker(self) -> None:
-        self.analysis_worker = None
-        self.analysis_thread = None
+    def _confirm_close_active_operation(self) -> bool:
+        answer = QMessageBox.question(
+            self, "Etkin işlem var",
+            "Etkin işlemi iptal edip uygulamayı kapatmak istiyor musunuz?\n"
+            "İşlem güvenli şekilde durana kadar pencere açık kalacak.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        return answer == QMessageBox.StandardButton.Yes
 
-    def _clear_download_worker(self) -> None:
-        self.download_worker = None
-        self.download_thread = None
+    def closeEvent(self, event) -> None:  # noqa: N802 - Qt API name
+        if self._active_operation is None and not self._close_prompt_open:
+            self._closing = True
+            self._sync_operation_controls()
+            event.accept()
+            return
+        event.ignore()
+        if self._close_prompt_open:
+            return
+        if not self._closing:
+            self._close_prompt_open = True
+            self._sync_operation_controls()
+            try:
+                confirmed = self._confirm_close_active_operation()
+            except Exception as exc:
+                self.progress_detail.setText(redact_technical_detail(exc))
+                return
+            finally:
+                self._close_prompt_open = False
+                self._sync_operation_controls()
+            if not confirmed:
+                pending, self._pending_presentation = self._pending_presentation, None
+                if pending is not None and self._last_operation_outcome is pending:
+                    self._present_operation_outcome(pending)
+                return
+            self._closing = True
+            self._pending_presentation = None
+        active = self._active_operation  # the modal confirmation may have processed completion
+        if active is None:
+            self._sync_operation_controls()
+            event.accept()
+            return
+        active.token.cancel()
+        self._sync_operation_controls()
+        self.status_label.setText("Kapatılıyor…")
+        self.progress_detail.setText("Etkin işlemin ve sahip olunan kaynakların durması bekleniyor")
+
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt API name
+        if (watched is QApplication.instance() and event.type() == QEvent.Type.Quit
+                and (self._active_operation is not None or self._close_prompt_open)):
+            self.close()  # normal QApplication.quit must use the same deferred-close path
+            return True
+        return super().eventFilter(watched, event)
 
 
 def run_app() -> int:

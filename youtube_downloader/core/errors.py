@@ -2,6 +2,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
+import re
+
+from youtube_downloader.core.operation import OperationCancelled
 
 
 class ErrorCode(str, Enum):
@@ -16,9 +19,14 @@ class ErrorCode(str, Enum):
     DISK_FULL = "disk_full"
     MEDIA_COMPONENT_MISSING = "media_component_missing"
     FFMPEG = "ffmpeg"
+    INVALID_OUTPUT = "invalid_output"
     JS_RUNTIME = "js_runtime"
     CANCELLED = "cancelled"
     UNKNOWN = "unknown"
+
+
+class InvalidOutputError(RuntimeError):
+    """Output identity or media validation could not be established."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -28,13 +36,49 @@ class ClassifiedError:
     technical_message: str
 
 
+_URL = re.compile(r"\b(?:https?|ftps?|file)://[^\s<>\"']+", re.IGNORECASE)
+_SECRET_FIELD = re.compile(
+    r"(?i)\b(authorization|proxy-authorization|cookie|set-cookie|x-api-key|"
+    r"access[_ -]?token|refresh[_ -]?token|password|client[_ -]?secret)\b"
+    r"[\"']?\s*[:=]\s*[^\r\n]+"
+)
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+
+
+def redact_technical_detail(value: BaseException | str) -> str:
+    text = _URL.sub("[URL removed]", str(value))
+    text = _SECRET_FIELD.sub(lambda match: f"{match[1]}: [removed]", text)
+    return _CONTROL.sub("", text)[:5000]
+
+
+class LocalDiagnostics:
+    """Keep a small redacted buffer for yt-dlp warnings and errors."""
+
+    def __init__(self) -> None:
+        self.messages: list[str] = []
+
+    def debug(self, message: str) -> None:
+        pass
+
+    def warning(self, message: str) -> None:
+        self.messages.append(redact_technical_detail(message))
+        del self.messages[:-5]
+
+    error = warning
+
+
 def classify_error(exc: BaseException | str) -> ClassifiedError:
     raw = str(exc)
     text = raw.lower()
+    detail = redact_technical_detail(raw)
+    if isinstance(exc, OperationCancelled) or text.strip() in {
+        "download cancelled by user", "download canceled by user", "interrupted by user",
+    }:
+        return ClassifiedError(ErrorCode.CANCELLED, "İndirme iptal edildi.", detail)
+    if isinstance(exc, InvalidOutputError):
+        return ClassifiedError(ErrorCode.INVALID_OUTPUT, "Tamamlanan medya dosyası doğrulanamadı.", detail)
 
     rules: tuple[tuple[tuple[str, ...], ErrorCode, str], ...] = (
-        (("cancelled", "canceled", "interrupted by user"), ErrorCode.CANCELLED,
-         "İndirme iptal edildi."),
         (("ffmpeg bulunamadı", "ffprobe bulunamadı", "ffmpeg not found", "ffprobe not found"),
          ErrorCode.MEDIA_COMPONENT_MISSING,
          "Gerekli medya bileşenleri bulunamadı. Uygulama bunları otomatik olarak kurabilir."),
@@ -64,6 +108,6 @@ def classify_error(exc: BaseException | str) -> ClassifiedError:
 
     for needles, code, message in rules:
         if any(needle in text for needle in needles):
-            return ClassifiedError(code, message, raw)
+            return ClassifiedError(code, message, detail)
 
-    return ClassifiedError(ErrorCode.UNKNOWN, "İşlem beklenmeyen bir hata nedeniyle tamamlanamadı.", raw)
+    return ClassifiedError(ErrorCode.UNKNOWN, "İşlem beklenmeyen bir hata nedeniyle tamamlanamadı.", detail)

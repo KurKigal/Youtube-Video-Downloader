@@ -5,6 +5,15 @@ This document describes the existing implementation. Proposed changes belong in
 [V3_TARGET_ARCHITECTURE.md](V3_TARGET_ARCHITECTURE.md). Source line numbers refer to
 that baseline, not generated build copies.
 
+**Phase 01 addendum (2026-12-02):** the sections below remain the historical
+V2.0.2 audit. Current production changes now establish one transient operation
+registry, typed worker outcomes, guarded queued callbacks, native-thread cleanup
+and deferred close/cancellation. See [OPERATION_LIFECYCLE.md](OPERATION_LIFECYCLE.md)
+for the implemented worker/thread/repair diagrams and limits, and
+[FILE_ARTIFACT_OWNERSHIP.md](FILE_ARTIFACT_OWNERSHIP.md) for safe artifact
+validation/finalization. No queue, database, engine migration or UI redesign was
+introduced. Source line numbers below intentionally still refer to the baseline.
+
 ## Components and dependency direction
 
 `main.py:1-5` and the console entry in `pyproject.toml:19-20` both call

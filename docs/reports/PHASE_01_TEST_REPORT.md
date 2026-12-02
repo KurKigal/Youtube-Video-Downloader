@@ -1,0 +1,57 @@
+# Phase 01 test report
+
+All executions below used the existing `.env\Scripts\python.exe` on Windows 11 x64, OS build 10.0.26300, CPython 3.12.10, pytest 8.4.2 and PySide6 6.11.2. The native media tests used the already available FFmpeg and FFprobe 9.0.1. Tests created media, installer fixtures and processes locally. The yt-dlp integration used a loopback HTTP server with no browser authentication.
+
+## Stage executions
+
+Run commands from the repository root after creating `.pytest-tmp` with `New-Item -ItemType Directory -Force .pytest-tmp | Out-Null`. Times are pytest's reported durations. Test counts include parametrized cases.
+
+| Stage and command (after `\.env\Scripts\python.exe`) | Result |
+| --- | --- |
+| A: `-m pytest -o addopts='' -p no:cacheprovider --basetemp .pytest-tmp/phase01-start -ra` | 54 collected and passed, 1.33 s. The original suite includes 21 Phase 00 behavior observations. |
+| B: `-m pytest tests/test_artifact_safety.py tests/test_compatibility.py -o addopts='' -p no:cacheprovider --basetemp .pytest-tmp/phase01-stage-b-reviewed -ra` | 20 passed, 0 skipped, 0 failed, 0 errors, 0.77 s. Same-name MP4 and backup sentinels, plausible temporary collision, failing probe/FFmpeg, Unicode, link containment and real concurrent output publication. |
+| C: `-m pytest tests/phase01/test_embedded_engine_integration.py -o addopts='' -p no:cacheprovider --basetemp .pytest-tmp/phase01-embedded -ra` | 2 passed, 3.33 s. Actual yt-dlp transfer and final-path capture for MP4 and FFmpeg postprocessed MP3. |
+| C: `-m pytest tests/phase01/test_embedded_engine_integration.py -o addopts='' -p no:cacheprovider --basetemp .pytest-tmp/phase01-embedded-cancel -ra` | 3 passed, 4.28 s, including cancellation from a real yt-dlp transfer hook. No media was published on cancellation. |
+| C: `-m pytest tests/test_artifact_safety.py tests/test_download_artifacts.py tests/test_media_validation.py tests/phase00/test_engine_characterization.py tests/test_compatibility.py -o addopts='' -p no:cacheprovider --basetemp .pytest-tmp/phase01-engine-review -ra` | Intermediate run, 87 passed and 4 failed, 3.24 s. One FFprobe parser case accepted an empty `format` list and three fixture commands used an invalid `.2` duration. The parser and fixture commands were corrected. An earlier test authoring run also failed collection because `request` is a reserved pytest fixture name. |
+| C: `-m pytest tests/test_artifact_safety.py tests/test_compatibility.py tests/test_download_artifacts.py tests/test_media_validation.py tests/phase00/test_engine_characterization.py -o addopts='' -p no:cacheprovider --basetemp .pytest-tmp/phase01-stage-c-final -ra` | 92 passed, 0 skipped, 0 failed, 5.34 s. Native probes covered required audio/video, silent video, audio-only MP4, attached cover art, empty and malformed/truncated media, incompatible codecs, MOV remux and JPEG renamed as MP4. |
+| C: `-m pytest tests/phase01/test_embedded_engine_integration.py -o addopts='' -p no:cacheprovider --basetemp .pytest-tmp/phase01-embedded-merge -ra` | 4 passed, 4.86 s. Separate local audio/video transfers merged by the installed engine and FFmpeg left only the validated MP4 in the output folder. |
+| C cross-review: `-m pytest tests/phase01/test_embedded_engine_integration.py -k in_place_ffmpeg_fixup -o addopts='' -p no:cacheprovider --basetemp .pytest-tmp/phase01-fixup-red -ra --tb=short` | 1 failed, 4 deselected, 1.85 s. yt-dlp legitimately replaced the transfer-file identity during its FFmpeg aspect-ratio fixup, and the first implementation rejected it. |
+| C cross-review rerun: `-m pytest tests/phase01/test_embedded_engine_integration.py tests/test_download_artifacts.py tests/test_artifact_safety.py tests/phase00/test_engine_characterization.py -o addopts='' -p no:cacheprovider --basetemp .pytest-tmp/phase01-fixup-green -ra --tb=short` | 65 passed, 8.30 s. The final notification adopts the replacement inside the owned folder. Literal template-like names stay in the chosen destination and an environment-expanded path is rejected before extraction. |
+| B follow-up: `-m pytest tests/test_artifact_safety.py -k windows_rename_fallback -o addopts='' -p no:cacheprovider --basetemp .pytest-tmp/phase01-windows-rename -ra` | 1 passed, 16 deselected, 0.10 s. Simulated unavailable hard links and exercised native Windows no-replace rename against an existing sentinel. |
+| D: `-m pytest -o addopts='' -p no:cacheprovider --basetemp .pytest-tmp/phase01-stage-d tests/phase01/test_operation_lifecycle.py -k 'unexpected_service_exception or real_thread_exception' -ra` | 6 passed, 19 deselected, 1.51 s. Direct worker and real QThread each emit a single terminal failure. |
+| D support: `-m pytest tests/phase01/test_owned_processes.py tests/test_errors.py -o addopts='' -p no:cacheprovider --basetemp .pytest-tmp/phase01-native-children -ra` | 13 passed, 0.81 s. Real direct Python children were reaped on timeout and cancellation while a separately owned fixture child remained running. Real FFmpeg direct child cancellation also reaped it. Synthetic URL and authentication text were redacted from errors. |
+| E: `-m pytest -o addopts='' -p no:cacheprovider --basetemp .pytest-tmp/phase01-stage-e-final tests/phase01/test_operation_lifecycle.py -k 'stab001 or initialization_failure or releases_registry or still_running_thread' -ra` | 8 passed, 17 deselected, 1.58 s. Earlier runs with `phase01-stage-e` and `phase01-stage-e-corrected` each passed 7 and failed 1, in 3.82 s and 3.74 s. Those runs exposed a Qt subclass override dispatched on the GUI thread. Explicit direct delivery from `QThread.started` and the execution-thread assertion corrected it. |
+| F: `-m pytest -o addopts='' -p no:cacheprovider --basetemp .pytest-tmp/phase01-stage-f tests/phase01/test_operation_lifecycle.py tests/phase01/test_analysis_cancellation.py -ra` | 30 passed, 4.96 s. |
+| F expanded: same command with `--basetemp .pytest-tmp/phase01-stage-f-expanded` | 36 passed, 6.45 s. Includes `QApplication.quit` in a real event loop and window close while a real FFmpeg child runs. The child was reaped, the unrelated Python child kept running, and independent modal, stale-signal and batch cases passed. |
+| F guards: same command with `--basetemp .pytest-tmp/phase01-stage-f-guards` | 39 passed, 16.31 s. Covers startup repair suppression during active work, generation-bound retries and redacted local repair details. |
+| F support: `-m pytest tests/test_results.py -o addopts='' -p no:cacheprovider --basetemp .pytest-tmp/phase01-results -ra` | 13 passed, 0.15 s. Batch outcome counts, partial cancellation and required validation marker/path. |
+| G test-first on original repair: `-m pytest tests/phase01/test_dependency_repair_transaction.py -o addopts='' -p no:cacheprovider --basetemp .pytest-tmp/phase01-dep-red -q` | 17 initial cases, 2 passed and 15 failed, 1.57 s. Expected red run against the pre-fix repair implementation. It reproduced replacement before validation and unsafe or missing rollback among other gaps. |
+| G first implementation: `-m pytest tests/phase01/test_dependency_repair_transaction.py tests/test_dependency_repair.py tests/test_dependencies.py -o addopts='' -p no:cacheprovider --basetemp .pytest-tmp/phase01-dep-green -ra` | 43 passed in 1.90 s. Archive, executable, activation and rollback logic ran entirely against temporary fixtures. |
+| G final: `-m pytest tests/phase01/test_dependency_repair_transaction.py tests/phase01/test_dependency_recovery_discovery.py tests/test_dependency_repair.py tests/test_dependencies.py -o addopts='' -p no:cacheprovider --basetemp .pytest-tmp/phase01-dep-native-final -ra` | 60 passed, 0 skipped, 4.84 s. Includes 43 transaction cases, 7 discovery cases and 10 existing cases. Native Windows file sharing denied replacement of a held-open synthetic probe binary and the earlier FFmpeg replacement was restored. Rollback faults and committed-but-recovery-gated cases preserve the binary data and report the actual state. |
+| H core confirmation: `-m pytest tests/test_errors.py tests/test_results.py tests/phase01/test_owned_processes.py -o addopts='' -p no:cacheprovider --basetemp .pytest-tmp/phase01-final-core -ra` | 27 passed, 1.74 s. A permission failure mentioning a path named `cancelled` remains a failure. |
+| H complete: `-m pytest -o addopts='' -p no:cacheprovider --basetemp .pytest-tmp/phase01-final -ra` | **235 collected, 235 passed, 0 failed, 0 skipped, 0 errors**, 28.94 s. This is a net increase of 181 executable cases from the 54-case starting suite. |
+
+The original Phase 00 test results remain in [BASELINE_TEST_REPORT.md](BASELINE_TEST_REPORT.md). The [migration table](PHASE_01_TEST_MIGRATION.md) maps corrected assertions and the retained engine observations.
+
+## Native smoke and environment checks
+
+| Command (after `\.env\Scripts\python.exe`) | Observation |
+| --- | --- |
+| `scripts/phase00_diagnostics.py syntax-imports` | Parsed 40 source/test/legacy files and imported 20 active modules at the integration checkpoint. Legacy GUI modules were parse-only. |
+| `scripts/phase00_diagnostics.py ui-smoke` | Qt offscreen window constructed, displayed and closed while idle. Minimum size 720×560, no active operation and no browser selected. Startup dependency probing was mocked for this smoke and separately checked below. |
+| `scripts/phase00_diagnostics.py media-smoke` | FFmpeg and FFprobe converted a local 64×64 MPEG-4/AAC MKV to H.264/AAC MP4. Output existed and the borrowed source bytes matched the input. |
+| `scripts/phase00_diagnostics.py dependencies` | Selected FFmpeg/FFprobe 9.0.1 and present yt-dlp 2026.8.19/EJS 0.8.0. Deno remained unavailable. |
+| `scripts/phase00_diagnostics.py inventory` | Recursive inventory completed. Generated, ignored files remained outside the staged changes. |
+| `-m pip check` | No broken requirements. The sorted output of `-m pip freeze --all` matched the Phase 00 Windows snapshot exactly. |
+
+Coverage tooling was absent. `wsl.exe --list --quiet` returned `Wsl/EnumerateDistros/Service/E_ACCESSDENIED`, so there was no Linux test execution. Packaged startup, normal-display accessibility, live YouTube, browser authentication, Deno/EJS challenge execution, network-backed storage, full decode and hard power-loss recovery remain unverified. Dependency tests neither downloaded real component archives nor altered installed binaries. The Qt tests exercise a real native event loop using offscreen display, controlled workers and direct subprocess fixtures.
+
+Windows file-race check ran five separate invocations of `-m pytest tests/test_artifact_safety.py -k 'concurrent_operations or collision_created or windows_rename_fallback' -o addopts='' -p no:cacheprovider --basetemp .pytest-tmp/phase01-file-race-N -q` with `N=1…5`. All 15 selected executions passed. Each invocation deselected 14 cases.
+
+The Qt race subset ran ten independent invocations with `N=1…10`:
+
+```powershell
+.\.env\Scripts\python.exe -m pytest -o addopts='' -p no:cacheprovider --basetemp .pytest-tmp/phase01-qt-repeat-N tests/phase01/test_operation_lifecycle.py -k 'conflicting_entry_points or repeated_enter or stale_terminal or settled_subscriber or still_running_thread or close_defers or completion_inside or qt_close' -q
+```
+
+Each run passed 13 cases, deselected 20 and recorded no failures or skips. All 130 selected executions passed, including the native FFmpeg close test in each run. Durations were 3.12, 2.82, 3.11, 2.41, 2.49, 2.39, 2.32, 2.39, 2.37 and 2.32 seconds.

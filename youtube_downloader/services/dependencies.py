@@ -63,18 +63,44 @@ class DependencyService:
     @classmethod
     def candidate_bin_dirs(cls) -> list[Path]:
         # User-local repaired components take priority, then portable release-local
-        # components, then the system PATH.
-        return [cls.user_bin_dir(), *cls.release_bin_dirs()]
+        # components, then PATH. Never discover a possibly mixed repair set.
+        managed = [] if cls.repair_recovery_pending() else [cls.user_bin_dir()]
+        return [*managed, *cls.release_bin_dirs()]
+
+    @classmethod
+    def repair_recovery_pending(cls) -> bool:
+        root = cls.user_bin_dir()
+        try:
+            lock = root / ".repair.lock"
+            return lock.exists() or lock.is_symlink() or any(root.glob(".repair-*"))
+        except OSError:
+            # An unreadable transaction state must not be treated as healthy.
+            return True
+
+    @classmethod
+    def _is_managed_path(cls, path: str | Path) -> bool:
+        try:
+            candidate = Path(os.path.abspath(path))
+            root = Path(os.path.abspath(cls.user_bin_dir()))
+            return candidate.is_relative_to(root) or candidate.resolve().is_relative_to(root.resolve())
+        except (OSError, RuntimeError):
+            return True
 
     @classmethod
     def find_executable(cls, command: str) -> str | None:
         suffix = ".exe" if os.name == "nt" else ""
         executable_name = command if command.endswith(suffix) else f"{command}{suffix}"
+        pending = cls.repair_recovery_pending()
         for directory in cls.candidate_bin_dirs():
             candidate = directory / executable_name
-            if candidate.is_file():
+            if candidate.is_file() and not (pending and cls._is_managed_path(candidate)):
                 return str(candidate)
-        return shutil.which(command)
+        path = shutil.which(command)
+        if path and pending and cls._is_managed_path(path):
+            # A user may also have put the managed directory on PATH.
+            safe_search = os.pathsep.join(item for item in os.get_exec_path() if not cls._is_managed_path(item))
+            path = shutil.which(command, path=safe_search)
+        return None if path and pending and cls._is_managed_path(path) else path
 
     def deno_path(self) -> str | None:
         return self.find_executable("deno")
@@ -100,6 +126,9 @@ class DependencyService:
 
     @classmethod
     def _check_executable(cls, name: str, command: str, required: bool, hint: str = "") -> DependencyStatus:
+        if cls.repair_recovery_pending():
+            recovery_hint = "Yarım kalan veya etkin onarım bulundu. Kullanıcı-yerel bileşenler kullanılmıyor; kurtarma yedeklerini koruyun."
+            hint = f"{hint} {recovery_hint}".strip()
         path = cls.find_executable(command)
         if not path:
             return DependencyStatus(name, False, required=required, hint=hint)

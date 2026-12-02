@@ -71,10 +71,12 @@ def test_verify_executable_uses_supplied_version_flag(monkeypatch, tmp_path):
         stdout = "ffmpeg version test"
         stderr = ""
 
-    def fake_run(args, **kwargs):
+    def fake_run(args, token=None, **kwargs):
         seen["args"] = args
+        seen["timeout"] = kwargs["timeout"]
         return Result()
 
-    monkeypatch.setattr(repair_module.subprocess, "run", fake_run)
+    monkeypatch.setattr(repair_module, "run_owned", fake_run)
     DependencyRepairService._verify_executable(binary, ("-version",))
     assert seen["args"][-1] == "-version"
+    assert seen["timeout"] == 10

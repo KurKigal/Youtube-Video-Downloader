@@ -1,227 +1,230 @@
 from __future__ import annotations
 
 import os
-import threading
 from pathlib import Path
+import threading
 from typing import Callable
 
 import yt_dlp
+from yt_dlp.postprocessor.common import PostProcessor
+from yt_dlp.utils import expand_path, sanitize_path
 
-from youtube_downloader.core.errors import classify_error
-from youtube_downloader.core.formats import build_format_selector, build_postprocessors, expected_extension
+from youtube_downloader.core.errors import InvalidOutputError, LocalDiagnostics, classify_error, redact_technical_detail
+from youtube_downloader.core.formats import build_format_selector, build_postprocessors
 from youtube_downloader.core.humanize import format_eta, format_speed
-from youtube_downloader.core.models import (
-    DownloadProgress,
-    DownloadRequest,
-    DownloadResult,
-    MediaType,
-    VideoProfile,
-)
-from youtube_downloader.services.compatibility import CompatibilityService
-from youtube_downloader.services.dependencies import DependencyService
+from youtube_downloader.core.models import DownloadProgress, DownloadRequest, DownloadResult, MediaType, VideoProfile
+from youtube_downloader.core.operation import CancellationToken, OperationCancelled
+from .artifacts import AttemptArtifacts
+from .compatibility import CompatibilityService
+from .dependencies import DependencyService
 
 
-class DownloadCancelled(RuntimeError):
-    pass
+# Retain the import name used by existing clients; cancellation has one shared type.
+DownloadCancelled = OperationCancelled
+
+
+class _FinalArtifactPP(PostProcessor):
+    def __init__(self, record):
+        super().__init__()
+        self.record = record
+
+    def run(self, info):
+        self.record(info)
+        return [], info
 
 
 class YtDlpBackend:
     def __init__(self, dependencies: DependencyService | None = None):
         self.dependencies = dependencies or DependencyService()
-        self._cancel = threading.Event()
-        self.compatibility = CompatibilityService(
-            self.dependencies.ffmpeg_path(),
-            self.dependencies.ffprobe_path(),
-        )
+        self._cancel = CancellationToken()
+        self._lock = threading.Lock()
+        self._running = False
+        # Discovery belongs to the guarded execution boundary, not construction.
+        self.compatibility = CompatibilityService(None, None)
 
     def cancel(self) -> None:
-        self._cancel.set()
-        self.compatibility.cancel()
+        with self._lock:
+            token = self._cancel
+        token.cancel()
 
     def reset_cancel(self) -> None:
-        self._cancel.clear()
+        with self._lock:
+            if self._running:
+                raise RuntimeError("Cannot reset cancellation during active work")
+            self._cancel = CancellationToken()
 
     @property
     def cancelled(self) -> bool:
-        return self._cancel.is_set()
+        return self._cancel.cancelled
 
     def refresh_runtime_dependencies(self) -> None:
-        self.compatibility = CompatibilityService(
-            self.dependencies.ffmpeg_path(),
-            self.dependencies.ffprobe_path(),
-        )
+        self.compatibility = CompatibilityService(self.dependencies.ffmpeg_path(), self.dependencies.ffprobe_path())
 
-    def download(
-        self,
-        request: DownloadRequest,
-        on_progress: Callable[[DownloadProgress], None] | None = None,
-    ) -> DownloadResult:
-        self.refresh_runtime_dependencies()
-        request.output_dir.mkdir(parents=True, exist_ok=True)
-        last_path: Path | None = None
+    def download(self, request: DownloadRequest,
+                 on_progress: Callable[[DownloadProgress], None] | None = None,
+                 *, token: CancellationToken | None = None) -> DownloadResult:
         title = "Video"
-
-        def emit(progress: DownloadProgress) -> None:
-            if on_progress:
-                on_progress(progress)
-
-        def progress_hook(data: dict) -> None:
-            nonlocal last_path
-            if self._cancel.is_set():
-                raise DownloadCancelled("Download cancelled by user")
-
-            status = data.get("status") or ""
-            filename = data.get("filename") or data.get("info_dict", {}).get("filepath") or ""
-            if filename:
-                last_path = Path(filename)
-
-            if status == "downloading":
-                total = data.get("total_bytes") or data.get("total_bytes_estimate") or 0
-                downloaded = data.get("downloaded_bytes") or 0
-                percent = (downloaded / total * 100.0) if total else 0.0
-                emit(DownloadProgress(
-                    status="İndiriliyor",
-                    percent=max(0.0, min(percent, 100.0)),
-                    speed=format_speed(data.get("speed")),
-                    eta=format_eta(data.get("eta")),
-                    filename=filename,
-                ))
-            elif status == "finished":
-                emit(DownloadProgress(status="Birleştiriliyor / dönüştürülüyor", percent=100.0, filename=filename))
-
-        def postprocessor_hook(data: dict) -> None:
-            nonlocal last_path
-            info_dict = data.get("info_dict") or {}
-            filepath = info_dict.get("filepath") or info_dict.get("_filename")
-            if filepath:
-                last_path = Path(filepath)
-            if data.get("status") == "started":
-                emit(DownloadProgress(status="Son işlem uygulanıyor", percent=100.0, filename=str(filepath or "")))
-
-        opts = self._build_options(request, progress_hook, postprocessor_hook)
-
+        artifacts: AttemptArtifacts | None = None
+        acquired = False
+        diagnostics = LocalDiagnostics()
+        token = token or self._cancel
         try:
+            with self._lock:
+                if self._running:
+                    raise RuntimeError("A download is already active")
+                self._running, self._cancel, acquired = True, token, True
+            token.check()
+            self.refresh_runtime_dependencies()
+            token.check()
+            artifacts = AttemptArtifacts(request.output_dir)
+            final_records: list[tuple[Path, dict]] = []
+
+            def emit(progress):
+                token.check()
+                if on_progress:
+                    on_progress(progress)
+                token.check()
+
+            def remember_intermediate(value):
+                if value:
+                    path = Path(value)
+                    if path.exists():
+                        artifacts.record_created(path)
+
+            def progress_hook(data):
+                token.check()
+                filename = data.get("filename") or ""
+                status = data.get("status") or ""
+                if status == "downloading":
+                    total = data.get("total_bytes") or data.get("total_bytes_estimate") or 0
+                    downloaded = data.get("downloaded_bytes") or 0
+                    percent = downloaded / total * 100.0 if total else 0.0
+                    emit(DownloadProgress("İndiriliyor", max(0., min(percent, 100.)),
+                                          format_speed(data.get("speed")), format_eta(data.get("eta")), filename))
+                elif status == "finished":
+                    remember_intermediate(filename)
+                    emit(DownloadProgress("Birleştiriliyor / dönüştürülüyor", 100., filename=filename))
+
+            def postprocessor_hook(data):
+                token.check()
+                info = data.get("info_dict") or {}
+                if data.get("status") == "started":
+                    emit(DownloadProgress("Son işlem uygulanıyor", 100., filename=str(info.get("filepath") or "")))
+
+            def record_final(info):
+                token.check()
+                value = info.get("filepath")
+                if not value or final_records:
+                    raise InvalidOutputError("Exactly one authoritative completed media artifact is required")
+                path = artifacts.file(Path(value), after_move=True)
+                final_records.append((path, dict(info)))
+
+            opts = self._build_options(request, progress_hook, postprocessor_hook, output_dir=artifacts.directory)
+            opts["logger"] = diagnostics
+            token.check()
             with yt_dlp.YoutubeDL(opts) as ydl:
+                ydl.add_post_processor(_FinalArtifactPP(record_final), when="after_move")
                 info = ydl.extract_info(request.url, download=True)
-                if info:
-                    title = info.get("title") or title
-                    candidate = info.get("filepath") or info.get("_filename")
-                    if candidate:
-                        last_path = Path(candidate)
-
-            resolved = self._resolve_final_path(request, last_path, info if info else {})
-            if not resolved or not resolved.exists():
-                raise RuntimeError("İndirme tamamlandı ancak çıktı dosyası bulunamadı")
-
+            token.check()
+            if not info or len(final_records) != 1:
+                raise InvalidOutputError("Exactly one authoritative completed media artifact is required")
+            source, final_info = final_records[0]
+            title = str(final_info.get("title") or info.get("title") or title)
+            # Track only specifically reported private intermediates; never scan a shared folder.
+            for item in final_info.get("requested_downloads") or []:
+                if isinstance(item, dict):
+                    remember_intermediate(item.get("filepath"))
+            source = artifacts.file(source)
+            require_audio = self._requires_audio(final_info)
+            output_name = source.name
             if request.media_type is MediaType.VIDEO and request.video_profile is VideoProfile.COMPATIBLE_MP4:
-                if self._cancel.is_set():
-                    raise DownloadCancelled("Download cancelled by user")
-                emit(DownloadProgress(status="Codec uyumluluğu doğrulanıyor", percent=100.0, filename=str(resolved)))
-                resolved, probe, converted = self.compatibility.ensure_universal_mp4(resolved)
+                emit(DownloadProgress("Codec uyumluluğu doğrulanıyor", 100., filename=str(source)))
+                prepared, probe, converted = self.compatibility.prepare_universal_mp4(source, artifacts, token=token)
+                output_name = source.with_suffix(".mp4").name
                 if converted:
-                    emit(DownloadProgress(status="Uyumlu MP4 hazır", percent=100.0, filename=str(resolved)))
-
-            emit(DownloadProgress(status="Tamamlandı", percent=100.0, filename=str(resolved or "")))
-            return DownloadResult(True, title=title, output_path=resolved)
-        except Exception as exc:
-            if self._cancel.is_set():
-                classified = classify_error(DownloadCancelled("Download cancelled by user"))
+                    source = prepared
             else:
-                classified = classify_error(exc)
-            return DownloadResult(
-                False,
-                title=title,
-                output_path=last_path,
-                error_code=classified.code.value,
-                error_message=classified.user_message,
-                error_detail=classified.technical_message,
-            )
+                probe = self.compatibility.probe_service.probe(source, token=token)
+            probe.validate_request(request, require_audio=require_audio)
+            self._validate_extension(source, request)
+            source = artifacts.file(source)
+            # This is the cancellation/completion decision boundary. A later cancel
+            # stops subsequent playlist items and cannot undo this validated commit.
+            with token.finalize():
+                output = artifacts.publish(source, name=output_name)
+            warnings = list(diagnostics.messages)
+            try:
+                artifacts.cleanup_success()
+            except Exception as cleanup_error:
+                warnings.append(f"Validated output was finalized; private recovery staging retained: {redact_technical_detail(cleanup_error)}")
+            if on_progress:
+                try:
+                    on_progress(DownloadProgress("Tamamlandı", 100., filename=str(output)))
+                except Exception as callback_error:
+                    warnings.append(f"Final progress notification failed: {redact_technical_detail(callback_error)}")
+            return DownloadResult(True, title, output_path=output, output_validated=True,
+                                  error_detail="\n".join(warnings) or None)
+        except Exception as exc:
+            # Preserve actual failures (including commit errors) even if cancellation
+            # arrives later; only OperationCancelled means a cancelled task.
+            classified = classify_error(exc)
+            detail = classified.technical_message
+            if artifacts is not None:
+                detail += f"\nPrivate partial artifacts retained for recovery: {artifacts.directory}"
+            if diagnostics.messages:
+                detail += "\n" + "\n".join(diagnostics.messages)
+            return DownloadResult(False, title, error_code=classified.code.value,
+                                  error_message=classified.user_message,
+                                  error_detail=redact_technical_detail(detail))
+        finally:
+            if acquired:
+                with self._lock:
+                    self._running = False
 
-    def _build_options(self, request: DownloadRequest, progress_hook, postprocessor_hook) -> dict:
-        # ID suffix prevents collisions while keeping filenames readable. The byte-limit
-        # protects common Windows path-length edge cases without stripping Unicode.
-        output_template = str(request.output_dir / "%(title).160B [%(id)s].%(ext)s")
+    @staticmethod
+    def _requires_audio(info: dict) -> bool:
+        selected = info.get("requested_formats") or [info]
+        return any(isinstance(item, dict) and item.get("acodec") not in {None, "none", "unknown"}
+                   for item in selected)
 
-        opts: dict = {
+    @staticmethod
+    def _validate_extension(path: Path, request: DownloadRequest) -> None:
+        if request.media_type is MediaType.VIDEO:
+            if request.video_profile is VideoProfile.COMPATIBLE_MP4 and path.suffix.lower() != ".mp4":
+                raise InvalidOutputError("Compatible video must be finalized as MP4")
+        elif request.audio_format.value != "best" and path.suffix.lower() != f".{request.audio_format.value}":
+            raise InvalidOutputError("Final output extension does not match the audio request")
+
+    def _build_options(self, request: DownloadRequest, progress_hook, postprocessor_hook,
+                       *, output_dir: Path | None = None) -> dict:
+        output_dir = output_dir or request.output_dir
+        # Directories are data, never part of the name template. yt-dlp also
+        # expands environment variables in its paths option. Refuse destinations
+        # it would interpret differently before handing it control of any writes.
+        output_directory = str(output_dir)
+        if Path(sanitize_path(expand_path(output_directory), force=os.name == "nt")) != output_dir:
+            raise InvalidOutputError("Downloader cannot represent the selected output path literally")
+        opts = {
             "format": build_format_selector(request),
-            "outtmpl": {"default": output_template},
-            "progress_hooks": [progress_hook],
-            "postprocessor_hooks": [postprocessor_hook],
-            "noplaylist": True,
-            "quiet": True,
-            "no_warnings": False,
-            "overwrites": False,
-            "continuedl": True,
-            "retries": 5,
-            "fragment_retries": 10,
-            "extractor_retries": 3,
-            "file_access_retries": 3,
-            "socket_timeout": 20,
-            "concurrent_fragment_downloads": 4,
-            "windowsfilenames": os.name == "nt",
+            "outtmpl": {"default": "%(title).160B [%(id)s].%(ext)s"},
+            "paths": {"home": output_directory, "temp": output_directory},
+            "progress_hooks": [progress_hook], "postprocessor_hooks": [postprocessor_hook],
+            "noplaylist": True, "quiet": True, "no_warnings": False,
+            "overwrites": False, "continuedl": True, "retries": 5, "fragment_retries": 10,
+            "extractor_retries": 3, "file_access_retries": 3, "socket_timeout": 20,
+            "concurrent_fragment_downloads": 4, "windowsfilenames": os.name == "nt",
         }
-
         deno = self.dependencies.deno_path()
         if deno:
             opts["js_runtimes"] = {"deno": {"path": deno}}
-
         ffmpeg = self.dependencies.ffmpeg_path()
         if ffmpeg:
-            # yt-dlp needs the directory explicitly because repaired components live
-            # in a user-local app folder and are intentionally not added to PATH.
             opts["ffmpeg_location"] = str(Path(ffmpeg).parent)
-
         if request.browser_cookies:
             opts["cookiesfrombrowser"] = (request.browser_cookies, None, None, None)
-
         postprocessors = build_postprocessors(request)
         if postprocessors:
             opts["postprocessors"] = postprocessors
-
         if request.media_type is MediaType.VIDEO and request.video_profile is VideoProfile.COMPATIBLE_MP4:
             opts["merge_output_format"] = "mp4"
-            # The format selector itself expresses AVC/AAC preference and fallback order.
-
         return opts
-
-    @staticmethod
-    def _resolve_final_path(request: DownloadRequest, candidate: Path | None, info: dict) -> Path | None:
-        candidates: list[Path] = []
-        for value in (
-            candidate,
-            Path(info["filepath"]) if info.get("filepath") else None,
-            Path(info["_filename"]) if info.get("_filename") else None,
-        ):
-            if value and value not in candidates:
-                candidates.append(value)
-
-        for item in info.get("requested_downloads") or []:
-            value = item.get("filepath")
-            if value:
-                path = Path(value)
-                if path not in candidates:
-                    candidates.append(path)
-
-        ext = expected_extension(request)
-        expanded: list[Path] = []
-        for path in candidates:
-            expanded.append(path)
-            if ext:
-                expanded.append(path.with_suffix(f".{ext}"))
-            # Merged video commonly ends in mp4/mkv/webm regardless of requested stream paths.
-            if request.media_type is MediaType.VIDEO:
-                expanded.extend(path.with_suffix(suffix) for suffix in (".mp4", ".mkv", ".webm"))
-
-        for path in expanded:
-            if path.exists() and path.is_file() and not path.name.endswith((".part", ".ytdl")):
-                return path
-
-        video_id = str(info.get("id") or "")
-        if video_id and request.output_dir.exists():
-            matches = [
-                p for p in request.output_dir.iterdir()
-                if p.is_file() and f"[{video_id}]" in p.name and not p.name.endswith((".part", ".ytdl"))
-            ]
-            if matches:
-                return max(matches, key=lambda p: p.stat().st_mtime)
-        return candidate

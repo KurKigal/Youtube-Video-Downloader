@@ -1,12 +1,14 @@
 from __future__ import annotations
 
-import os
-import subprocess
-import threading
 from dataclasses import dataclass
 from pathlib import Path
+import threading
+import uuid
 
+from youtube_downloader.core.operation import CancellationToken
+from .artifacts import AttemptArtifacts
 from .media_probe import MediaProbeService, ProbeResult
+from .processes import run_owned
 
 
 @dataclass(frozen=True, slots=True)
@@ -19,94 +21,82 @@ class ConversionPlan:
 def build_conversion_plan(probe: ProbeResult) -> ConversionPlan | None:
     if probe.is_universal_mp4:
         return None
-    video_codec = "copy" if probe.video_codec in {None, "h264"} else "libx264"
+    video_codec = "copy" if probe.video_codec == "h264" else "libx264"
     audio_codec = "copy" if probe.audio_codec in {None, "aac"} else "aac"
-    return ConversionPlan(
-        video_codec=video_codec,
-        audio_codec=audio_codec,
-        remux_only=(video_codec == "copy" and audio_codec == "copy"),
-    )
+    return ConversionPlan(video_codec, audio_codec, video_codec == audio_codec == "copy")
 
 
 class CompatibilityService:
     def __init__(self, ffmpeg_path: str | None, ffprobe_path: str | None):
         self.ffmpeg_path = ffmpeg_path
         self.probe_service = MediaProbeService(ffprobe_path)
-        self._process_lock = threading.Lock()
-        self._active_process: subprocess.Popen | None = None
+        self._lock = threading.Lock()
+        self._token = CancellationToken()
 
     def cancel(self) -> None:
-        with self._process_lock:
-            process = self._active_process
-        if process and process.poll() is None:
-            process.terminate()
+        with self._lock:
+            token = self._token
+        token.cancel()
 
-    def ensure_universal_mp4(self, source: Path) -> tuple[Path, ProbeResult, bool]:
-        """Return a verified MP4 (H.264 + AAC where streams exist).
+    def prepare_universal_mp4(
+        self, source: Path, artifacts: AttemptArtifacts, *, token: CancellationToken | None = None,
+    ) -> tuple[Path, ProbeResult, bool]:
+        """Prepare inside an owned attempt; publishing belongs to its caller."""
+        source = artifacts.file(source)
+        token = token or CancellationToken()
+        probe = self.probe_service.probe(source, token=token)
+        probe.require_video(require_audio=probe.audio_codec is not None)
+        return self._convert(source, probe, artifacts, token)
 
-        Re-encodes only the incompatible stream(s). If both streams are already compatible
-        but the container is not MP4, performs a lossless remux.
-        """
-        probe = self.probe_service.probe(source)
+    def _convert(self, source: Path, probe: ProbeResult, artifacts: AttemptArtifacts,
+                 token: CancellationToken) -> tuple[Path, ProbeResult, bool]:
+        token.check()
         plan = build_conversion_plan(probe)
+        if plan is None and source.suffix.lower() != ".mp4":
+            plan = ConversionPlan("copy", "copy", True)
         if plan is None:
             return source, probe, False
         if not self.ffmpeg_path:
             raise RuntimeError("FFmpeg bulunamadı")
-
-        destination = source.with_suffix(".mp4")
-        temp = source.with_name(f".{source.stem}.compat-{os.getpid()}.mp4")
-        command = [self.ffmpeg_path, "-y", "-hide_banner", "-loglevel", "error", "-i", str(source)]
-        command += ["-map", "0:v:0?", "-map", "0:a:0?"]
-
-        if plan.video_codec == "libx264":
-            command += ["-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p"]
-        else:
-            command += ["-c:v", "copy"]
-
-        if plan.audio_codec == "aac":
-            command += ["-c:a", "aac", "-b:a", "192k"]
-        else:
-            command += ["-c:a", "copy"]
-
-        command += ["-movflags", "+faststart", str(temp)]
-
-        process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
-        with self._process_lock:
-            self._active_process = process
-        _, stderr = process.communicate()
-        with self._process_lock:
-            self._active_process = None
-
-        if process.returncode != 0:
-            temp.unlink(missing_ok=True)
-            raise RuntimeError(f"FFmpeg uyumluluk dönüşümü başarısız: {(stderr or '').strip()}")
-
-        verified = self.probe_service.probe(temp)
+        artifacts.check_directory()
+        temporary = artifacts.directory / f"converted-{uuid.uuid4().hex}.mp4"
+        # Refuse every existing output, including a racing temporary-file collision.
+        command = [self.ffmpeg_path, "-nostdin", "-n", "-hide_banner", "-loglevel", "error", "-i", str(source)]
+        command += ["-map", "0:V:0", "-map", "0:a:0?"]
+        command += (["-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p"]
+                    if plan.video_codec == "libx264" else ["-c:v", "copy"])
+        command += (["-c:a", "aac", "-b:a", "192k"] if plan.audio_codec == "aac" else ["-c:a", "copy"])
+        command += ["-movflags", "+faststart", str(temporary)]
+        with self._lock:
+            self._token = token
+        completed = run_owned(command, token, timeout=24 * 60 * 60)
+        if completed.returncode != 0:
+            raise RuntimeError(f"FFmpeg uyumluluk dönüşümü başarısız: {(completed.stderr or '').strip()}")
+        artifacts.file(temporary)
+        verified = self.probe_service.probe(temporary, token=token)
+        verified.require_video(require_audio=probe.audio_codec is not None)
         if not verified.is_universal_mp4:
-            temp.unlink(missing_ok=True)
-            raise RuntimeError(
-                f"FFmpeg çıktısı doğrulanamadı: container={verified.container}, "
-                f"video={verified.video_codec}, audio={verified.audio_codec}"
-            )
+            raise RuntimeError("FFmpeg çıktısı H.264/AAC MP4 olarak doğrulanamadı")
+        token.check()
+        return temporary, verified, True
 
-        # If source already had .mp4, replace atomically-ish after successful verification.
-        # Otherwise create the sibling .mp4 and remove the source only after success.
-        if destination.exists() and destination != source:
-            destination.unlink()
-        if destination == source:
-            backup = source.with_suffix(source.suffix + ".old")
-            backup.unlink(missing_ok=True)
-            source.replace(backup)
-            try:
-                temp.replace(destination)
-                backup.unlink(missing_ok=True)
-            except Exception:
-                if not source.exists() and backup.exists():
-                    backup.replace(source)
-                raise
-        else:
-            temp.replace(destination)
-            source.unlink(missing_ok=True)
+    def ensure_universal_mp4(self, source: Path, *, token: CancellationToken | None = None) -> tuple[Path, ProbeResult, bool]:
+        """Convert caller-owned input without ever deleting or replacing it.
 
+        Downloader uses prepare_universal_mp4 so publication and private-source
+        cleanup share its own finalization boundary. Direct callers keep inputs.
+        """
+        source = Path(source)
+        token = token or CancellationToken()
+        token.check()
+        probe = self.probe_service.probe(source, token=token)
+        probe.require_video(require_audio=probe.audio_codec is not None)
+        if build_conversion_plan(probe) is None and source.suffix.lower() == ".mp4":
+            token.check()
+            return source, probe, False
+        artifacts = AttemptArtifacts(source.parent)
+        prepared, verified, _ = self._convert(source, probe, artifacts, token)
+        with token.finalize():
+            destination = artifacts.publish(prepared, name=source.with_suffix(".mp4").name)
+        artifacts.cleanup_success()
         return destination, verified, True

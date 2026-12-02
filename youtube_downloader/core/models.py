@@ -98,3 +98,4 @@ class DownloadResult:
     error_code: str | None = None
     error_message: str | None = None
     error_detail: str | None = None
+    output_validated: bool = False

@@ -58,7 +58,7 @@ def ui_smoke() -> dict:
         result = {"title": window.windowTitle(), "visible_offscreen": window.isVisible(),
                   "minimum_size": [window.minimumWidth(), window.minimumHeight()],
                   "cookie_default": window.cookies_combo.currentData(),
-                  "active_threads": any([window.analysis_thread, window.download_thread, window.repair_thread])}
+                  "active_threads": window._active_operation is not None}
         window.close()
         app.processEvents()
         result["closed_idle"] = not window.isVisible()
@@ -82,10 +82,11 @@ def media_smoke() -> dict:
                         "-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono", "-t", "0.2",
                         "-c:v", "mpeg4", "-c:a", "aac", str(source)], check=True, timeout=30)
         before = MediaProbeService(ffprobe).probe(source)
+        original = source.read_bytes()
         output, after, converted = CompatibilityService(ffmpeg, ffprobe).ensure_universal_mp4(source)
         return {"source_probe": asdict(before), "output_probe": asdict(after),
                 "converted": converted, "output_exists": output.is_file(),
-                "synthetic_source_removed": not source.exists(),
+                "synthetic_source_preserved": source.is_file() and source.read_bytes() == original,
                 "user_files_used": False}
 
 

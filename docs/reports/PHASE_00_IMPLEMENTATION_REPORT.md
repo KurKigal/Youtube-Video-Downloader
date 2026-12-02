@@ -67,7 +67,7 @@ Owner roadmap00–11 preserved. Separate recommendations: consider moving minima
 | Exact checks/limitations | [BASELINE_TEST_REPORT](BASELINE_TEST_REPORT.md) |
 | Windows/Linux isolated setup and observed snapshot | [DEVELOPMENT_ENVIRONMENT](DEVELOPMENT_ENVIRONMENT.md), [Windows snapshot](environment/requirements-windows-py312.txt) |
 | Offline syntax/import/dependency/Qt/media/inventory diagnostic | [phase00_diagnostics.py](../../scripts/phase00_diagnostics.py) |
-|21 safe observation cases | [engine cases](../../tests/phase00/test_engine_characterization.py), [lifecycle/repair cases](../../tests/phase00/test_lifecycle_repair_characterization.py) |
+|21 safe observation cases | [engine cases at Phase 00](https://github.com/KurKigal/Youtube-Video-Downloader/blob/79feeeaf20f00cddb1d63b0c70c559d7bb9745a3/tests/phase00/test_engine_characterization.py), [lifecycle/repair cases at Phase 00](https://github.com/KurKigal/Youtube-Video-Downloader/blob/79feeeaf20f00cddb1d63b0c70c559d7bb9745a3/tests/phase00/test_lifecycle_repair_characterization.py) |
 
 README adds audit navigation. **No existing application Python, runtime requirements, UI/QSS, license, build script/spec, existing tests or CI behavior changed.** No legacy deletion, DB/queue, engine migration, dependency upgrades, release build/publication or future phase implementation. New tests and diagnostic scripts are development-only. No binaries/logs/private generated data added to Git.
 

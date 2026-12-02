@@ -1,6 +1,20 @@
 # Security and privacy audit
 
 Audit date: 2026-12-01; baseline `536e764c06f1493ae9fdc5678dc130338261dcca`.
+The original findings below remain historical evidence. **Phase 01 addendum,
+2026-12-02:** output ownership/no-clobber publication and required-stream
+validation are now implemented; worker ownership/cancellation and safe
+ordinary-failure component rollback are exercised with synthetic Windows tests.
+See [artifact ownership](../architecture/FILE_ARTIFACT_OWNERSHIP.md),
+[operation lifecycle](../architecture/OPERATION_LIFECYCLE.md) and the current
+[Phase 01 report](../reports/PHASE_01_IMPLEMENTATION_REPORT.md) for exact status
+and residual risks. Technical errors/yt-dlp diagnostics now use bounded URL and
+credential redaction. Component ZIP member/resource validation is stronger, but
+independent provider authenticity, full crash-atomic updates, hostile concurrent
+filesystem mutation, embedded-engine immediate interruption, thumbnail buffering
+and unverified Linux/packaged scenarios remain qualified limitations. No real
+cookies were accessed and no installed components were replaced by tests.
+
 Scope: all tracked active and legacy Python source, dependency installation,
 packaging inputs and local behavior. No real browser-cookie database, credentials
 or user-owned media were read. No external intrusion testing or authenticated
