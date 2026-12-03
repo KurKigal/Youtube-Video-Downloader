@@ -59,6 +59,8 @@ flowchart TD
 
 ## Publication and collision policy
 
+Phase 04 queue jobs add a publication callback inside the existing cancellation boundary. A committed SQLite intent names the exact no-clobber destination and verified file identity before its filesystem publication. Failure to record the intent stops publication. Startup compares the exact destination identity and SHA-256 before promoting a stranded child. Uncertain destinations and private staging remain untouched. See the [task state machine](DOWNLOAD_TASK_STATE_MACHINE.md).
+
 Publication uses `os.link(source, destination, follow_symlinks=False)` on the same
 filesystem. Atomic EEXIST behavior handles a destination created after allocation
 planning. If the desired name already exists, try `name (1).ext`, `name (2).ext`,

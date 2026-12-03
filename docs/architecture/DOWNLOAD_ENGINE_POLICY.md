@@ -4,6 +4,8 @@ Phase 02 uses the embedded yt-dlp engine. The Qt operation registry owns one act
 
 Phase 03 adds a managed, opt-in standalone Windows adapter. It uses JSON extraction and direct single-stream transfer events. The selected format still passes through this policy, and the application still owns processing headroom, FFprobe and publication. Routing to the embedded adapter occurs before transfer for merges, opaque processing and existing eligible checkpoints. Direct standalone retries start fresh. See [ADR-001](decisions/ADR-001-DOWNLOAD-ENGINE.md) for component provenance and process ownership.
 
+Phase 04 queue jobs feed the same request, progress, cancellation and verified finalization paths. Persistent child IDs supply the existing in-session recovery key during retry. The queue does not persist HTTP checkpoints or resolved media URLs. See the [task state machine](DOWNLOAD_TASK_STATE_MACHINE.md).
+
 ```mermaid
 flowchart LR
     URL[Validate video or playlist intent] --> Analyze[Analyze with frozen options]

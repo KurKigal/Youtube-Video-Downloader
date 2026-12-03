@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from math import isfinite
 from pathlib import Path
 from uuid import uuid4
@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
 )
 
 from youtube_downloader.core.batch import AttemptKind, DownloadAttempt, DownloadAttemptResult, DownloadBatch
+from youtube_downloader.core.download_queue import QueueAddition, QueueEntry
 from youtube_downloader.core.errors import ErrorCode, classify_error, redact_technical_detail
 from youtube_downloader.core.operation import CancellationToken
 from youtube_downloader.core.results import BatchState, summarize_results
@@ -48,9 +49,12 @@ from youtube_downloader.services.dependencies import DependencyService
 from youtube_downloader.services.component_manager import ManagedComponentService
 from youtube_downloader.services.downloader import YtDlpBackend
 from youtube_downloader.services.engine_config import EngineConfig
+from youtube_downloader.services.queue_manager import QueueManager, QueueProgress
+from youtube_downloader.services.queue_store import QueueStore
+from youtube_downloader.ui.queue_panel import QueuePanel
 from youtube_downloader.ui.workers import (
     AnalysisWorker, DependencyRepairWorker, DownloadWorker,
-    OperationKind, OperationOutcome, OperationState,
+    OperationKind, OperationOutcome, OperationState, QueueOutcome, QueueWorker,
 )
 
 
@@ -283,7 +287,7 @@ class ActiveOperation:
 class MainWindow(QMainWindow):
     operation_settled = Signal(object)
 
-    def __init__(self):
+    def __init__(self, queue_store: QueueStore | None = None):
         super().__init__()
         self.setWindowTitle("YouTube Downloader V2")
         self.setMinimumSize(720, 560)
@@ -293,6 +297,8 @@ class MainWindow(QMainWindow):
         self.analyzer = MediaAnalyzer(self.dependencies)
         self.backend = YtDlpBackend(self.dependencies)
         self.repair_service = ManagedComponentService(self.dependencies)
+        self.queue_store = queue_store
+        self.queue_panel: QueuePanel | None = None
         self.analysis = None
         self._analysis_config = EngineConfig()
         self._download_batch: DownloadBatch | None = None
@@ -310,6 +316,7 @@ class MainWindow(QMainWindow):
 
         self._build_ui()
         self._refresh_dependencies()
+        self._sync_operation_controls()
         QApplication.instance().installEventFilter(self)
 
     def _build_ui(self) -> None:
@@ -553,6 +560,9 @@ class MainWindow(QMainWindow):
         retry_layout.addStretch(1)
         progress_layout.addLayout(retry_layout)
         outer.addWidget(progress_card)
+        if self.queue_store is not None:
+            self.queue_panel = QueuePanel(self._queue_action)
+            outer.addWidget(self.queue_panel)
         outer.addStretch(1)
 
         self._sync_option_visibility()
@@ -654,6 +664,11 @@ class MainWindow(QMainWindow):
         active = self._active_operation
         self.cancel_button.setEnabled(bool(active and active.terminal is None
                                            and not active.token.cancelled and not self._closing))
+        if self.queue_panel is not None:
+            self.queue_panel.set_admission(idle, cancel=bool(
+                active and isinstance(active.worker, QueueWorker) and active.worker.run_tasks
+                and active.terminal is None and not active.token.cancelled and not self._closing
+            ), selection=self._analysis_auth_matches())
         for kind, button in ((AttemptKind.FAILED, self.retry_failed_button),
                              (AttemptKind.CANCELLED, self.retry_cancelled_button)):
             attempt = self._download_batch.plan(kind) if self._download_batch else None
@@ -673,10 +688,13 @@ class MainWindow(QMainWindow):
             active.thread = thread
             worker = factory(active.operation_id, active.token)
             active.worker = worker
+            if self.queue_store is not None and not isinstance(worker, QueueWorker):
+                worker.runner = self.queue_store.runner
+            self._sync_operation_controls()
             worker.moveToThread(thread)
             # started is emitted by the new native thread. Explicit delivery also
             # preserves affinity for Python subclasses overriding a Qt slot.
-            thread.started.connect(worker.run, Qt.ConnectionType.DirectConnection)
+            thread.started.connect(worker.execute, Qt.ConnectionType.DirectConnection)
             worker.progress.connect(self._operation_progress, Qt.ConnectionType.QueuedConnection)
             worker.terminal.connect(self._operation_terminal, Qt.ConnectionType.QueuedConnection)
             # quit() is thread-safe; no GUI event is required to let the worker exit.
@@ -700,7 +718,11 @@ class MainWindow(QMainWindow):
         if (active is None or operation_id != active.operation_id or active.terminal is not None
                 or active.token.cancelled or self._closing):
             return
-        if active.kind is OperationKind.REPAIR:
+        if isinstance(progress, QueueProgress) and self.queue_panel is not None:
+            self.queue_panel.update_progress(progress)
+            if progress.progress is not None:
+                self._download_progress(progress.progress)
+        elif active.kind is OperationKind.REPAIR:
             self._repair_progress(progress)
         elif active.kind is OperationKind.DOWNLOAD:
             self._download_progress(progress)
@@ -754,7 +776,21 @@ class MainWindow(QMainWindow):
 
     def _present_operation_outcome(self, outcome: OperationOutcome) -> None:
         try:
-            if outcome.kind is OperationKind.DOWNLOAD:
+            if isinstance(outcome.payload, QueueOutcome) and self.queue_panel is not None:
+                payload = outcome.payload
+                if payload.tasks is not None:
+                    self.queue_panel.update_tasks(payload.tasks)
+                if payload.clear_input:
+                    self.queue_panel.input.clear()
+                self.queue_panel.message.setText(payload.message)
+                if payload.ran_tasks:
+                    self.status_label.setText("Kuyruk çalışması sona erdi")
+                    self.progress.setRange(0, 100)
+                    self.progress.setValue(0)
+                    self.progress_percent.clear()
+                    self.progress_item.setText("Öğe sonuçları indirme kuyruğunda gösteriliyor")
+                    self.progress_detail.setText(payload.message)
+            elif outcome.kind is OperationKind.DOWNLOAD:
                 if isinstance(outcome.payload, DownloadAttemptResult):
                     completed = outcome.payload
                     batch = self._download_batch
@@ -975,7 +1011,7 @@ class MainWindow(QMainWindow):
         box.exec()
 
     def _sync_option_visibility(self) -> None:
-        is_audio = self.media_type.currentData() is MediaType.AUDIO
+        is_audio = self.media_type.currentData() == MediaType.AUDIO
         self.quality_combo.setEnabled(bool(self.analysis) and not is_audio)
         self.quality_label.setVisible(not is_audio)
         self.quality_combo.setVisible(not is_audio)
@@ -1159,38 +1195,11 @@ class MainWindow(QMainWindow):
             self._authentication_changed()
             return
 
-        media_type = self.media_type.currentData()
-        quality = None if media_type is MediaType.AUDIO else self.quality_combo.currentData()
-        profile = self.profile_combo.currentData()
-        audio_format = self.audio_combo.currentData()
-
-        if self.analysis.is_playlist:
-            selected = [
-                (entry.url, entry.position,
-                 None if entry.can_attempt else f"{entry.position}. playlist öğesine erişilemiyor.")
-                for row, entry in enumerate(self.analysis.entries)
-                if self.playlist_table.item(row, 0)
-                and self.playlist_table.item(row, 0).checkState() == Qt.CheckState.Checked
-            ]
-        else:
-            selected = [(self.analysis.source_url, 1, None)]
-
         requests = [
-            (DownloadRequest(
-                url=url,
-                output_dir=self.save_path,
-                media_type=media_type,
-                video_profile=profile,
-                audio_format=audio_format,
-                browser_cookies=self._analysis_config.browser_cookies,
-                quality=quality,
-                allow_quality_fallback=bool(quality and quality.intent is QualityIntent.EXACT
-                                            and self.quality_fallback.isChecked()),
-                unavailable_reason=unavailable,
-                prefer_standalone=self._analysis_config.prefer_standalone,
-            ), position)
-            for url, position, unavailable in selected
-            if url or unavailable
+            (replace(self._request_for_url(item.url, self._analysis_config), unavailable_reason=(
+                f"{item.position}. playlist öğesine erişilemiyor." if item.unavailable else None
+            )), item.position)
+            for item in self._selected_entries() if item.url or item.unavailable
         ]
         if not requests:
             QMessageBox.warning(self, "İndirilecek video yok", "Playlist içinde seçili bir video bulunamadı.")
@@ -1198,6 +1207,69 @@ class MainWindow(QMainWindow):
 
         self._download_batch = DownloadBatch.begin(requests)
         self._launch_download_attempt(self._download_batch.plan(AttemptKind.INITIAL), title=self.analysis.title)
+
+    def _request_for_url(self, url: str, config: EngineConfig) -> DownloadRequest:
+        media_type = MediaType(self.media_type.currentData())
+        quality = None if media_type is MediaType.AUDIO else self.quality_combo.currentData()
+        return DownloadRequest(
+            url, self.save_path, media_type, video_profile=VideoProfile(self.profile_combo.currentData()),
+            audio_format=AudioFormat(self.audio_combo.currentData()), browser_cookies=config.browser_cookies, quality=quality,
+            allow_quality_fallback=bool(quality and quality.intent is QualityIntent.EXACT
+                                        and self.quality_fallback.isChecked()),
+            prefer_standalone=config.prefer_standalone,
+        )
+
+    def _selected_entries(self) -> tuple[QueueEntry, ...]:
+        if not self.analysis.is_playlist:
+            return (QueueEntry(1, self.analysis.source_url, self.analysis.title),)
+        return tuple(QueueEntry(entry.position, entry.url, entry.title, not entry.can_attempt)
+                     for row, entry in enumerate(self.analysis.entries)
+                     if self.playlist_table.item(row, 0)
+                     and self.playlist_table.item(row, 0).checkState() == Qt.CheckState.Checked)
+
+    def _queue_action(self, action: str, task_id: str | None = None) -> None:
+        store, panel = self.queue_store, self.queue_panel
+        if store is None or panel is None:
+            return
+        active = self._active_operation
+        if action == "cancel" and active and isinstance(active.worker, QueueWorker) and active.worker.run_tasks:
+            self.cancel_download()
+            return
+        if not self._can_start_operation():
+            return
+        browser = self.cookies_combo.currentData()
+        run_tasks = action in {"start", "start_all"}
+        if action == "add":
+            config = EngineConfig(browser, self.standalone_option.isChecked())
+            additions = tuple(QueueAddition(self._request_for_url(url, config))
+                              for url in panel.input.toPlainText().splitlines() if url.strip())
+            command = lambda _token, _report: store.add(additions)
+        elif action == "selection" and self._analysis_auth_matches():
+            entries = self._selected_entries()
+            if not entries:
+                panel.message.setText("Oynatma listesinden en az bir öğe seçin.")
+                return
+            request = self._request_for_url(self.analysis.source_url, self._analysis_config)
+            addition = QueueAddition(request, self.analysis.title, entries if self.analysis.is_playlist else ())
+            command = lambda _token, _report: store.add((addition,))
+        elif run_tasks and (task_id is not None or action == "start_all"):
+            manager = QueueManager(store, self.analyzer, self.backend)
+            command = lambda token, report: manager.run(task_id if action == "start" else None, browser, token, report)
+        elif action == "recover":
+            command = lambda token, _report: store.recover(token)
+        elif action == "clear":
+            command = lambda _token, _report: store.remove()
+        elif task_id is not None and action in {"up", "down", "retry", "cancel", "remove"}:
+            handlers = {"up": lambda: store.move(task_id, -1), "down": lambda: store.move(task_id, 1),
+                        "retry": lambda: store.retry(task_id), "cancel": lambda: store.cancel_pending(task_id),
+                        "remove": lambda: store.remove(task_id)}
+            command = lambda _token, _report: handlers[action]()
+        else:
+            return
+        panel.message.clear()
+        self._start_operation(OperationKind.DOWNLOAD, lambda operation_id, token: QueueWorker(
+            store, command, operation_id, token, clear_input=action == "add", run_tasks=run_tasks,
+        ))
 
     def _retry_auth_matches(self, attempt: DownloadAttempt) -> bool:
         browser = self.cookies_combo.currentData()
@@ -1535,8 +1607,9 @@ def run_app() -> int:
     # observed on some Windows/Qt combinations when the system font is inherited.
     app.setFont(QFont("Segoe UI", 10))
     app.setStyleSheet(APP_STYLE)
-    window = MainWindow()
+    window = MainWindow(QueueStore(DependencyService.user_data_dir() / "queue.sqlite3"))
     window._apply_initial_window_size()
     window.show()
+    QTimer.singleShot(0, lambda: window._queue_action("recover"))
     QTimer.singleShot(350, window.maybe_offer_dependency_repair)
     return app.exec()

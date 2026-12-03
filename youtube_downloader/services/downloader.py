@@ -20,7 +20,7 @@ from youtube_downloader.core.models import (
 from youtube_downloader.core.operation import CancellationToken, OperationCancelled
 from youtube_downloader.core.progress import ProgressReporter
 from youtube_downloader.core.urls import MediaURL, URLIntent, normalize_youtube_url
-from .artifacts import AttemptArtifacts
+from .artifacts import AttemptArtifacts, PublicationProof
 from .capacity import CapacityGuard
 from .compatibility import CompatibilityService, ConversionPlan
 from .dependencies import DependencyService
@@ -68,7 +68,8 @@ class YtDlpBackend:
 
     def download(self, request: DownloadRequest,
                  on_progress: Callable[[DownloadProgress], None] | None = None,
-                 *, token: CancellationToken | None = None) -> DownloadResult:
+                 *, token: CancellationToken | None = None,
+                 before_publish: Callable[[PublicationProof], None] | None = None) -> DownloadResult:
         title = "Video"
         artifacts: AttemptArtifacts | None = None
         recovery: TransferRecovery | None = None
@@ -229,8 +230,11 @@ class YtDlpBackend:
             # stops subsequent playlist items and cannot undo this validated commit.
             reporter.stage(ProgressStage.FINALIZING, filename=output_name)
             capacity.before_publication()
-            with token.finalize():
-                output = artifacts.publish(source, name=output_name)
+            if before_publish is None:
+                with token.finalize():
+                    output = artifacts.publish(source, name=output_name)
+            else:
+                output = artifacts.publish(source, name=output_name, before_publish=before_publish, token=token)
             warnings = list(diagnostics.messages)
             try:
                 artifacts.cleanup_success()

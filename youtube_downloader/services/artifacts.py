@@ -5,14 +5,19 @@ removed. Failed attempts are retained for explicit recovery.
 """
 from __future__ import annotations
 
+from contextlib import nullcontext
 import errno
+from dataclasses import dataclass
+import hashlib
 import os
 from pathlib import Path
 import re
 import stat
 import tempfile
+from typing import Callable
 
 from youtube_downloader.core.errors import InvalidOutputError
+from youtube_downloader.core.operation import CancellationToken
 
 
 class ArtifactError(InvalidOutputError):
@@ -34,6 +39,44 @@ def _safe_directory(path: Path) -> None:
             raise ArtifactError("Output directory contains a symlink or junction")
     if not path.is_dir():
         raise ArtifactError("Output path is not a directory")
+
+
+def _stamp(path: Path) -> tuple[int, int, int, int]:
+    if _is_link(path):
+        raise ArtifactError("Artifact is a link")
+    value = path.stat(follow_symlinks=False)
+    if not stat.S_ISREG(value.st_mode) or not value.st_ino or value.st_size <= 0:
+        raise ArtifactError("Artifact has no verifiable file identity")
+    return value.st_dev, value.st_ino, value.st_size, value.st_mtime_ns
+
+
+def _digest(path: Path, token: CancellationToken) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        while block := stream.read(1024 * 1024):
+            token.check()
+            digest.update(block)
+    return digest.hexdigest()
+
+
+@dataclass(frozen=True, slots=True)
+class PublicationProof:
+    destination: str
+    directory_identity: tuple[int, int]
+    file_stamp: tuple[int, int, int, int]
+    sha256: str
+
+    def matches(self, output_dir: Path, token: CancellationToken) -> bool:
+        path = Path(self.destination)
+        if not path.is_absolute() or path.parent != output_dir:
+            return False
+        try:
+            _safe_directory(output_dir)
+            return (_identity(output_dir) == self.directory_identity and _stamp(path) == self.file_stamp
+                    and _digest(path, token) == self.sha256 and _stamp(path) == self.file_stamp
+                    and _identity(output_dir) == self.directory_identity)
+        except (OSError, ArtifactError):
+            return False
 
 
 class AttemptArtifacts:
@@ -97,27 +140,43 @@ class AttemptArtifacts:
         self._owned[path] = identity
         return path
 
-    def publish(self, source: Path, *, name: str | None = None) -> Path:
+    def publish(self, source: Path, *, name: str | None = None,
+                before_publish: Callable[[PublicationProof], None] | None = None,
+                token: CancellationToken | None = None) -> Path:
         """Atomic hard-link EEXIST; Windows-only no-replace rename fallback."""
         source = self.file(source)
         name = name or source.name
         if not name or Path(name).name != name or name in {".", ".."}:
             raise ArtifactError("Invalid final artifact name")
         expected = source.stat(follow_symlinks=False)
+        verified = None
+        if before_publish is not None:
+            stamp = _stamp(source)
+            verified = stamp, _digest(source, token or CancellationToken())
+            if _stamp(source) != stamp:
+                raise ArtifactError("Artifact changed while preparing publication evidence")
         basename = Path(name)
         for index in range(10000):
             self.check_directory()
             suffix = "" if not index else f" ({index})"
             destination = self.output_dir / f"{basename.stem}{suffix}{basename.suffix}"
+            if verified is not None and (destination.exists() or _is_link(destination)):
+                continue
             try:
-                try:
-                    os.link(source, destination, follow_symlinks=False)
-                except OSError as exc:
-                    if isinstance(exc, FileExistsError) or exc.errno == errno.EEXIST:
-                        raise FileExistsError(destination) from exc
-                    if os.name != "nt":
-                        raise ArtifactError("Filesystem does not support safe no-clobber publication") from exc
-                    os.rename(source, destination)  # Windows refuses an existing target.
+                with token.finalize() if token is not None else nullcontext():
+                    if verified is not None:
+                        before_publish(PublicationProof(str(destination), self._output_identity, *verified))
+                        self.check_directory()
+                        if _stamp(source) != verified[0]:
+                            raise ArtifactError("Artifact changed before publication")
+                    try:
+                        os.link(source, destination, follow_symlinks=False)
+                    except OSError as exc:
+                        if isinstance(exc, FileExistsError) or exc.errno == errno.EEXIST:
+                            raise FileExistsError(destination) from exc
+                        if os.name != "nt":
+                            raise ArtifactError("Filesystem does not support safe no-clobber publication") from exc
+                        os.rename(source, destination)  # Windows refuses an existing target.
             except FileExistsError:
                 continue
             actual = destination.stat(follow_symlinks=False)

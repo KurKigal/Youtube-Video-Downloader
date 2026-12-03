@@ -180,3 +180,10 @@ The statuses below apply to the embedded engine and the targeted Windows evidenc
 | ARCH-001 | Update, installation and rollback run in the operation worker. Existing startup and preflight version probes remain synchronous and bounded. |
 
 See the [Phase 03 implementation report](../reports/PHASE_03_IMPLEMENTATION_REPORT.md) for evidence and deployment limits.
+
+## Phase 04 disposition
+
+- ENG-007 now has persistent task and child identity, explicit retry and restart reconciliation for committed outputs. HTTP checkpoint reuse remains session-only and protocol-dependent.
+- STAB-001 and STAB-002 extend to the queue through the Qt registry, cross-instance desktop execution lease and existing cancellation boundary. The scheduler runs one task and child at a time.
+- DATA-002 queue recovery accepts only the exact no-clobber destination with the recorded ownership and byte identity. An unresolved intent blocks retry. Queue removal preserves all media.
+- Phase 03 regression coverage limitations remain tracked for Phase 10. See the [Phase 04 implementation report](../reports/PHASE_04_IMPLEMENTATION_REPORT.md).

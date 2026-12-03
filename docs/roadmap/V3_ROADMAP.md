@@ -42,12 +42,9 @@ Global constraints: retain PySide6, current source and functionality; local-firs
 
 ## Phase 04 — Persistent Download Manager
 
-- Objective/scope: SQLite queue/task state machine, multiple URLs, scheduling, bounded concurrency, cancellation, capability-dependent pause/resume and interrupted recovery.
-- Exclusions: full history UI/search, cloud queue, arbitrary concurrent conversion and advanced media options.
-- Dependencies/modules: 03 stable engine contract plus 01 lifecycle; proposed queue_manager/storage repositories and UI workers.
-- Deliverables: durable parent/child tasks, transaction boundaries and crash recovery using [state machine](../architecture/DOWNLOAD_TASK_STATE_MACHINE.md).
-- Risks/rollback: duplicate work after crashes, DB locking and migrations. Backup before schema migration, transactional migration ledger, preserve outputs; older app must refuse incompatible schema rather than corrupt it.
-- Gate: deterministic legal transitions, bounded processes, no completed-child restart after recovery; interrupted processing restarts safely rather than claiming byte resume.
+- Phase 04 delivers a serial SQLite queue with ordered tasks, explicit controls and durable parent/child results. Queue management shares the existing operation owner and engine backend. See the [task state machine](../architecture/DOWNLOAD_TASK_STATE_MACHINE.md).
+- Recovery requires an exact publication path and verified file evidence. Uncertain tasks stay interrupted until reviewed. Queue retry can use Phase 02 checkpoints within the current process when the engine verifies eligibility.
+- The verified scope covers Windows queue ownership, migration, controlled process interruption, file preservation and Qt controls. Parallel task execution, durable transfer checkpoints and power-loss behavior remain outside this evidence. See the [implementation report](../reports/PHASE_04_IMPLEMENTATION_REPORT.md).
 
 ## Phase 05 — History & Local Storage
 

@@ -8,7 +8,8 @@ from uuid import uuid4
 from PySide6.QtCore import QObject, Signal, Slot
 
 from youtube_downloader.core.batch import DownloadAttempt, DownloadAttemptResult
-from youtube_downloader.core.errors import ErrorCode, classify_error
+from youtube_downloader.core.download_queue import QueueTask
+from youtube_downloader.core.errors import ErrorCode, classify_error, redact_technical_detail
 from youtube_downloader.core.models import DownloadProgress, DownloadRequest, DownloadResult
 from youtube_downloader.core.operation import CancellationToken, OperationCancelled
 from youtube_downloader.core.results import BatchState, summarize_results
@@ -54,7 +55,19 @@ class _OperationWorker(QObject):
         self.token = token or CancellationToken()
         self.outcome: OperationOutcome | None = None
         self._ran = False
+        self.runner = None
         self._terminal_lock = Lock()
+
+    @Slot()
+    def execute(self) -> None:
+        if self.runner is None:
+            self.run()
+            return
+        try:
+            with self.runner():
+                self.run()
+        except Exception as exc:
+            self._settle(OperationState.FAILED, error=exc)
 
     def _begin_run(self) -> bool:
         with self._terminal_lock:
@@ -207,3 +220,41 @@ class DependencyRepairWorker(_OperationWorker):
             self._settle(OperationState.CANCELLED, error=exc)
         except Exception as exc:
             self._settle(OperationState.FAILED, error=exc)
+
+
+@dataclass(frozen=True, slots=True)
+class QueueOutcome:
+    tasks: tuple[QueueTask, ...] | None
+    message: str = ""
+    clear_input: bool = False
+    ran_tasks: bool = False
+
+
+class QueueWorker(_OperationWorker):
+    def __init__(self, store, command, operation_id, token, *, clear_input=False, run_tasks=False):
+        super().__init__(OperationKind.DOWNLOAD, operation_id, token)
+        self.store, self.command = store, command
+        self.clear_input = clear_input
+        self.run_tasks = run_tasks
+
+    @Slot()
+    def run(self) -> None:
+        if not self._begin_run():
+            return
+        error = ""
+        try:
+            self.token.check()
+            self.command(self.token, lambda event: self.progress.emit(self.operation_id, event))
+        except OperationCancelled:
+            pass
+        except Exception as exc:
+            error = redact_technical_detail(exc)
+        try:
+            tasks = self.store.snapshot()
+        except Exception as exc:
+            tasks = None
+            error = error or redact_technical_detail(exc)
+        state = (OperationState.FAILED if error else OperationState.CANCELLED if self.token.cancelled
+                 else OperationState.COMPLETED)
+        self._settle(state, QueueOutcome(tasks, error, self.clear_input and not error and not self.token.cancelled,
+                                        self.run_tasks))

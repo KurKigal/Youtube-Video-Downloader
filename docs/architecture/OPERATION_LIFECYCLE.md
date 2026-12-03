@@ -68,6 +68,8 @@ consulting current upstream documentation does not substitute for those tests.
 
 ## Conflict and retry policy
 
+Phase 04 runs queue commands and execution in the same Qt operation registry. The desktop also shares a nonblocking OS execution lock across running queue tasks, startup reconciliation, immediate engine operations and component actions. An active queue stops after current cancellation and preserves committed children. Database control operations run on workers. See the [task state machine](DOWNLOAD_TASK_STATE_MACHINE.md).
+
 | Current owner | New analysis | New download | New repair | Retry timer | Cancel | Close |
 | --- | --- | --- | --- | --- | --- | --- |
 | Idle | Accept validated command | Accept nonempty analyzed selection | Accept supported request | Accept only if originating completion is still current | No-op | Close normally |

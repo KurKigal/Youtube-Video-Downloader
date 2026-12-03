@@ -235,3 +235,25 @@ def test_engine_declines_output_paths_that_upstream_would_expand(tmp_path, monke
     result = YtDlpBackend().download(request)
     assert not result.success and result.error_code == ErrorCode.INVALID_OUTPUT.value
     assert not (tmp_path / "unintended").exists()
+
+
+def test_phase04_native_embedded_backend_commits_queue_output(local_clip, tmp_path):
+    from youtube_downloader.core.download_queue import QueueAddition, TaskState
+    from youtube_downloader.services.queue_manager import QueueManager
+    from youtube_downloader.services.queue_store import QueueStore
+
+    fixture_url, original = local_clip
+    request = DownloadRequest("https://www.youtube.com/watch?v=abC123Def45", tmp_path / "queued output",
+                              MediaType.VIDEO, video_profile=VideoProfile.BEST_QUALITY)
+    store = QueueStore(tmp_path / "queue.sqlite3")
+    store.add((QueueAddition(request),))
+
+    def policy(url):
+        assert url == request.url
+        return local_fixture_policy(fixture_url)
+
+    QueueManager(store, None, YtDlpBackend(url_policy=policy)).run(None, None, CancellationToken(), lambda _: None)
+    task, = store.snapshot()
+    assert task.state is TaskState.COMPLETED, task.error
+    assert task.items[0].output.read_bytes() == original.read_bytes()
+    assert tuple(request.output_dir.iterdir()) == (task.items[0].output,)
