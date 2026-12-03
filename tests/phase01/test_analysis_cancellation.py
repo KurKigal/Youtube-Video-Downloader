@@ -6,7 +6,6 @@ import pytest
 
 from youtube_downloader.core.operation import CancellationToken, OperationCancelled
 from youtube_downloader.services.analyzer import MediaAnalyzer
-import youtube_downloader.services.analyzer as analyzer_module
 from youtube_downloader.services.thumbnail import fetch_thumbnail
 import youtube_downloader.services.thumbnail as thumbnail_module
 
@@ -57,7 +56,7 @@ def test_cancel_during_uninterruptible_extraction_rejects_metadata(monkeypatch, 
                 raise RuntimeError("synthetic extractor failure while cancellation pending")
             return {"id": "synthetic", "title": "Synthetic", "formats": []}
 
-    monkeypatch.setattr(analyzer_module.yt_dlp, "YoutubeDL", Extractor)
+    monkeypatch.setattr("yt_dlp.YoutubeDL", Extractor)
     analyzer = MediaAnalyzer(dependencies())
     with pytest.raises(OperationCancelled):
         analyzer.analyze(VIDEO, token=token)

@@ -174,6 +174,8 @@ explain that cleanup is pending, rather than destroying its running QThread.
 
 ## Minimum dependency repair transaction
 
+Phase 03 routes the component UI through an atomic generation store. Workers still own the operation through cleanup and activation still uses the cancellation decision boundary. The standalone runner assigns the suspended Windows child to a Job Object before execution and stops owned descendants on cancellation or exit. Embedded runs retain cooperative checkpoints. See the [Phase 03 report](../reports/PHASE_03_IMPLEMENTATION_REPORT.md).
+
 This Phase 01 subset preserves binaries without introducing the Phase 03 engine
 manager, new executable versions or a new auto-update channel.
 

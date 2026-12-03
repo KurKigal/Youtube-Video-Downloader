@@ -2,14 +2,13 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-import yt_dlp
-
 from youtube_downloader.core.errors import ErrorCode, InvalidMediaURL, classify_error
 from youtube_downloader.core.formats import quality_options_from_formats, sorted_quality_options
 from youtube_downloader.core.models import AnalysisResult, CapabilityEvidence, EntryAvailability, MediaEntry, QualityIntent
 from youtube_downloader.core.operation import CancellationToken, OperationCancelled
 from youtube_downloader.core.urls import MediaURL, URLIntent, normalize_youtube_url
 from youtube_downloader.services.dependencies import DependencyService
+from youtube_downloader.services.engine_adapter import EmbeddedEngine, MetadataEngine, StandaloneEngine
 from youtube_downloader.services.engine_config import EngineConfig, EngineRuntime, discover_runtime, shared_options
 
 
@@ -85,8 +84,10 @@ class MediaAnalyzer:
             options["extract_flat"] = "in_playlist"
         token.check()
         try:
-            with yt_dlp.YoutubeDL(options) as ydl:
-                info = ydl.extract_info(media.url, download=False)
+            executable = (getattr(self.dependencies, "standalone_path", lambda: None)()
+                          if config.prefer_standalone else None)
+            engine: MetadataEngine = StandaloneEngine(executable, config, runtime) if executable else EmbeddedEngine()
+            info = engine.metadata(media.url, options, token)
         except Exception:
             token.check()
             raise

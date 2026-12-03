@@ -165,3 +165,18 @@ The statuses below apply to the embedded engine and the targeted Windows evidenc
 | ENG-007 | Implemented within the session, verified with Qt and native loopback | Failed items and explicitly selected cancelled items retry in original order. Committed results and original configuration survive retry. Stale attempts are rejected and missing outputs are reported. Eligible HTTP checkpoints require verified ownership and a matching range and validator. | Other transfers restart from fresh staging. Cross-process recovery belongs to persistent task work. Live YouTube resume remains unverified. |
 | ENG-008 | Implemented, verified at the UI and service boundaries | The URL parser keeps video and playlist intent distinct, canonicalizes supported YouTube URLs and rejects malformed or out-of-policy input before extraction. | Verification uses deterministic fixtures and authorized local integration. |
 | ENG-009 | Implemented, verified with controlled capacity and fault cases | Same-volume preflight and processing rechecks use available transfer or file sizes and headroom estimates. Storage failures are classified and owner-file sentinels are preserved. | Unknown size limits estimates. Network storage and actual volume exhaustion remain unverified. |
+
+## Phase 03 disposition
+
+| Record | Phase 03 result |
+| --- | --- |
+| DEP-001 | Managed installation uses immutable whole-component generations, atomic selection, a previous manifest, writer exclusion and offline rollback. Simulated interruption and failure recovery are covered. Power-loss resilience and recovery of pre-existing fixed-path repair backups remain outside this evidence. |
+| DEP-002 | Managed releases record exact upstream asset, version and digests. Platform-resolved application/build locks remain Phase 11 work. |
+| DEP-003 | Independently updated standalone Windows yt-dlp is available by opt-in. The embedded engine retains flows requiring guarded resume or internal merge/audio processing. |
+| SEC-001 | yt-dlp requires the signed checksum manifest and pinned signer. Deno and FFmpeg use publisher release metadata over HTTPS and matched digests. That provider boundary remains a trust dependency. |
+| SEC-002 | Managed selection validates owned paths and executable digests before discovery. External PATH and legacy overrides remain explicit in status and retain the environment trust boundary. |
+| SEC-005 | Managed archive setup reuses bounded, containment-checked extraction and rejects duplicate selected executable names. |
+| STAB-002 | Windows standalone trees use a job assigned before execution. Embedded calls remain cooperative. |
+| ARCH-001 | Update, installation and rollback run in the operation worker. Existing startup and preflight version probes remain synchronous and bounded. |
+
+See the [Phase 03 implementation report](../reports/PHASE_03_IMPLEMENTATION_REPORT.md) for evidence and deployment limits.

@@ -2,7 +2,9 @@
 
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+import os
 import subprocess
+import sys
 from threading import Thread
 from urllib.parse import urlsplit
 
@@ -15,6 +17,9 @@ from youtube_downloader.core.operation import CancellationToken
 from youtube_downloader.core.urls import MediaURL, URLIntent
 from youtube_downloader.services.dependencies import DependencyService
 from youtube_downloader.services.downloader import YtDlpBackend
+from youtube_downloader.services.analyzer import MediaAnalyzer
+from youtube_downloader.services.engine_adapter import StandaloneEngine
+from youtube_downloader.services.engine_config import EngineConfig
 
 
 class MediaHandler(SimpleHTTPRequestHandler):
@@ -59,6 +64,74 @@ def local_clip(tmp_path, monkeypatch):
         finally:
             server.shutdown()
             worker.join(timeout=5)
+
+
+@pytest.fixture
+def cli_dependencies(monkeypatch):
+    official = os.environ.get("PHASE03_TEST_STANDALONE")
+    dependencies = DependencyService()
+    engine = StandaloneEngine.__init__
+
+    def init(self, executable, config, runtime):
+        engine(self, executable, config, runtime)
+        if not official:
+            self.command = (sys.executable, "-m", "yt_dlp")
+
+    monkeypatch.setattr(StandaloneEngine, "__init__", init)
+    monkeypatch.setattr(dependencies, "standalone_path", lambda: official or sys.executable)
+    return dependencies
+
+
+def test_phase03_standalone_metadata_and_direct_transfer_match_embedded(local_clip, tmp_path, cli_dependencies, monkeypatch):
+    url, input_file = local_clip
+    analyzer = MediaAnalyzer(cli_dependencies, url_policy=local_fixture_policy)
+    embedded = analyzer.analyze(url)
+    standalone = analyzer.analyze(url, config=EngineConfig(prefer_standalone=True))
+    assert (standalone.title, standalone.is_playlist, standalone.qualities) == (
+        embedded.title, embedded.is_playlist, embedded.qualities)
+
+    def unexpected_fallback(*args, **kwargs):
+        pytest.fail("Direct standalone transfer unexpectedly entered embedded engine")
+
+    monkeypatch.setattr("youtube_downloader.services.engine_adapter.EmbeddedEngine.transfer", unexpected_fallback)
+    out = tmp_path / "Türkçe %(title)s"
+    events = []
+    result = YtDlpBackend(cli_dependencies, url_policy=local_fixture_policy).download(
+        DownloadRequest(url, out, MediaType.VIDEO, video_profile=VideoProfile.BEST_QUALITY,
+                        prefer_standalone=True), events.append)
+    assert result.success and result.output_validated, result.error_detail
+    assert result.output_path.read_bytes() == input_file.read_bytes()
+    assert [event.stage.value for event in events][-1] == "completed"
+    assert any(event.downloaded_bytes for event in events)
+
+
+def test_phase03_pretransfer_fallback_preserves_audio_processing(local_clip, tmp_path, cli_dependencies, monkeypatch):
+    url, _ = local_clip
+    monkeypatch.setattr(StandaloneEngine, "transfer", lambda *args, **kwargs: pytest.fail("Opaque CLI processing"))
+    out = tmp_path / "audio"
+    result = YtDlpBackend(cli_dependencies, url_policy=local_fixture_policy).download(
+        DownloadRequest(url, out, MediaType.AUDIO, audio_format=AudioFormat.MP3, prefer_standalone=True))
+    assert result.success and result.output_validated, result.error_detail
+    assert result.output_path.suffix == ".mp3"
+    assert "before transfer" in result.error_detail
+
+
+def test_phase03_no_fallback_after_standalone_transfer_begins(local_clip, tmp_path, cli_dependencies, monkeypatch):
+    url, _ = local_clip
+    out = tmp_path / "cancelled"
+    token = CancellationToken()
+
+    def transfer(*_):
+        token.cancel()
+        token.check()
+
+    monkeypatch.setattr(StandaloneEngine, "transfer", transfer)
+    monkeypatch.setattr("youtube_downloader.services.engine_adapter.EmbeddedEngine.transfer",
+                        lambda *_: pytest.fail("Transfer fell back after beginning"))
+    result = YtDlpBackend(cli_dependencies, url_policy=local_fixture_policy).download(
+        DownloadRequest(url, out, MediaType.VIDEO, prefer_standalone=True), token=token)
+    assert result.error_code == "cancelled"
+    assert not any(path.is_file() for path in out.iterdir())
 
 
 @pytest.mark.parametrize("media_type,extension", [(MediaType.VIDEO, ".mp4"), (MediaType.AUDIO, ".mp3")])

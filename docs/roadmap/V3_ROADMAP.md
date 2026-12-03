@@ -35,8 +35,8 @@ Global constraints: retain PySide6, current source and functionality; local-firs
 - Objective/scope: ADR-guided independently maintainable yt-dlp; version compatibility, secure user-authorized updates, health checks, integrity, immutable version directories, atomic manifest activation, rollback and Windows/Linux strategy.
 - Exclusions: UI redesign, automatic account/network services and production distribution publication.
 - Dependencies/modules: 01 ownership and 02 engine/config boundary; dependencies/repair, new engine_manager/update_service and engine adapter.
-- Deliverables: managed standalone adapter and staged update transaction only after signed/provenance policy and adapter contract are validated; offline fallback to known-good engine.
-- Remaining DEP-001 scope: crash recovery and whole-set activation via versioned component generations, external-reader isolation, supported OS strategies and authenticated update provenance.
+- Phase 03 delivers opt-in standalone analysis and direct transfer, an explicit embedded parity boundary, independently managed Windows components, atomic generation activation and offline rollback. See the [implementation report](../reports/PHASE_03_IMPLEMENTATION_REPORT.md).
+- Recovery selects a validated prior manifest after simulated corruption or interruption. Power-loss resilience, Linux and packaging are separate verification limits.
 - Risks/rollback: executing untrusted bytes, mismatched EJS/runtime, mixed FFmpeg pair and executable locks. Retain previous complete version; atomic pointer rollback; never replace running binaries in place.
 - Gate: bad hash/version/probe/interruption never activates an invalid install; parallel updates serialize; both platforms have evidence or explicit non-support.
 

@@ -1,8 +1,14 @@
 # ADR-001: Independently managed download engine
 
-Date: 2026-12-01. Status: **Proposed; owner approval required before implementation.**
+Date: 2026-12-01. Status: **Accepted and implemented in Phase 03 with an opt-in standalone rollout.**
 
 Baseline: `536e764c06f1493ae9fdc5678dc130338261dcca` (V2.0.2).
+
+## Phase 03 implementation
+
+`engine_adapter.py` supplies embedded and standalone execution. The managed Windows executable is opt-in. JSON metadata uses the same playlist and format policy. The standalone transfer path handles a supported direct stream, disables opaque postprocessing, and uses an explicit JSON `after_move` record. The common backend performs capacity checks, optional owned FFmpeg compatibility conversion, FFprobe and authorized publication. Preserve the embedded path for guarded HTTP resume, merges, fragmented sources and engine-side audio extraction. An opted-in direct retry starts from fresh staging if it has no verified embedded checkpoint. The default stays embedded while this parity boundary remains.
+
+`component_manager.py` resolves exact GitHub release assets and checks expected size and SHA-256. yt-dlp also requires a signed checksum manifest verified against a pinned upstream primary fingerprint. Deno verifies publisher checksum metadata for the Windows executable or archive, as applicable. FFmpeg Windows builds follow the upstream download referral and use GitHub release asset digests. This is provider-channel trust for Deno and FFmpeg. `component_store.py` activates complete private generations through an atomic pointer and retains the previous validated manifest for offline recovery. The Windows engine is started suspended, assigned to a Job Object and then resumed. See the [Phase 03 report](../../reports/PHASE_03_IMPLEMENTATION_REPORT.md).
 
 ## Context and verified current behavior
 

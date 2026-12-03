@@ -2,14 +2,11 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import replace
-from functools import partial
 import os
 from pathlib import Path
 import threading
 from typing import Callable
 
-import yt_dlp
-from yt_dlp.postprocessor.common import PostProcessor
 from yt_dlp.utils import expand_path, sanitize_path
 
 from youtube_downloader.core.errors import (
@@ -28,22 +25,13 @@ from .capacity import CapacityGuard
 from .compatibility import CompatibilityService, ConversionPlan
 from .dependencies import DependencyService
 from .engine_config import EngineConfig, EngineRuntime, discover_runtime, shared_options
+from .engine_adapter import EmbeddedEngine, StandaloneEngine
 from .media_probe import ProbeResult
 from .recovery import PartialCheckpoint, ResumeRejected, TransferRecovery
 
 
 # Retain the import name used by existing clients; cancellation has one shared type.
 DownloadCancelled = OperationCancelled
-
-
-class _CallbackPP(PostProcessor):
-    def __init__(self, record):
-        super().__init__()
-        self.record = record
-
-    def run(self, info):
-        self.record(info)
-        return [], info
 
 
 class YtDlpBackend:
@@ -102,7 +90,7 @@ class YtDlpBackend:
             media = self._url_policy(request.url)
             if media.intent is not URLIntent.VIDEO:
                 raise InvalidMediaURL("Download requests require a single video")
-            config = EngineConfig(request.browser_cookies)
+            config = EngineConfig(request.browser_cookies, request.prefer_standalone)
             runtime = self.refresh_runtime_dependencies()
             token.check()
             final_records: list[tuple[Path, dict]] = []
@@ -174,7 +162,19 @@ class YtDlpBackend:
                                            runtime=runtime, diagnostics=diagnostics, on_selected=selected)
                 token.check()
                 try:
-                    info = self._extract(media.url, opts, record_final, capacity, recovery)
+                    executable = (getattr(self.dependencies, "standalone_path", lambda: None)()
+                                  if config.prefer_standalone and not restart and previous is None else None)
+                    if executable:
+                        standalone = StandaloneEngine(executable, config, runtime)
+                        metadata = standalone.metadata(media.url, {}, token)
+                        chosen = next(opts["format"]({"formats": metadata.get("formats") or [metadata]}), None)
+                        if chosen and standalone.accepts(request, metadata, chosen):
+                            recovery = None
+                            capacity.before_transfer(chosen)
+                            info = standalone.transfer(media.url, opts, chosen, progress_hook, record_final, token)
+                            break
+                        diagnostics.warning("This format requires embedded processing. Using the embedded adapter before transfer.")
+                    info = EmbeddedEngine().transfer(media.url, opts, record_final, capacity, recovery)
                     break
                 except ResumeRejected as exc:
                     if restart:
@@ -244,7 +244,7 @@ class YtDlpBackend:
             return DownloadResult(True, title, output_path=output, output_validated=True,
                                   error_detail="\n".join(warnings) or None,
                                   quality_report=quality_report,
-                                  transfer_mode=recovery.mode if recovery else "fresh")
+                                  transfer_mode=recovery.mode if recovery else ("restarted" if retrying else "fresh"))
         except Exception as exc:
             # Preserve actual failures (including commit errors) even if cancellation
             # arrives later; only OperationCancelled means a cancelled task.
@@ -272,26 +272,6 @@ class YtDlpBackend:
             if acquired:
                 with self._lock:
                     self._running = False
-
-    @staticmethod
-    def _extract(url: str, opts: dict, record_final, capacity: CapacityGuard, recovery: TransferRecovery | None):
-        with yt_dlp.YoutubeDL(opts) as ydl:
-            ydl.add_post_processor(_CallbackPP(record_final), when="after_move")
-
-            def before_download(info):
-                if recovery is not None:
-                    recovery.prepare(info, ydl.prepare_filename(info, "temp"))
-                capacity.before_transfer(info, reusable_bytes=recovery.reused_bytes if recovery else 0)
-
-            ydl.add_post_processor(_CallbackPP(before_download), when="before_dl")
-            if recovery is None:
-                return ydl.extract_info(url, download=True)
-            original = ydl.urlopen
-            ydl.urlopen = partial(recovery.open_url, original)
-            try:
-                return ydl.extract_info(url, download=True)
-            finally:
-                ydl.urlopen = original
 
     @staticmethod
     def _requires_audio(info: dict) -> bool:

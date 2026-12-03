@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from contextlib import ExitStack
+import os
+import signal
 import subprocess
 import tempfile
 from time import monotonic
@@ -47,12 +49,11 @@ def run_owned(
     stdout: int = subprocess.PIPE,
     stderr: int = subprocess.PIPE,
     on_stdout: Callable[[bytes], None] | None = None,
+    tree: bool = False,
+    capture_limit: int = _MAX_CAPTURE_BYTES,
+    cwd: str | os.PathLike[str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    """Run and reap a direct child created by this application.
-
-    Temporary captures avoid pipe waits if a child inherits an output handle.
-    This runner has no ownership over helper processes launched inside yt-dlp.
-    """
+    """Reap the owned child and optionally contain its descendants."""
     token = token or CancellationToken()
     token.check()
     if on_stdout is not None and stdout != subprocess.PIPE:
@@ -69,18 +70,43 @@ def run_owned(
 
         def emit_stdout() -> None:
             if progress is not None and on_stdout is not None:
-                if chunk := progress.read(64 * 1024):
+                while chunk := progress.read(64 * 1024):
+                    check_capture()
                     on_stdout(chunk)
+                    token.check()
 
         token.check()
+        job = None
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        if tree and os.name == "nt":
+            from .windows_job import WindowsJob
+            job = stack.enter_context(WindowsJob())
+            flags |= 0x00000004  # CREATE_SUSPENDED, before assignment to the job
         process = subprocess.Popen(
             args, stdin=subprocess.DEVNULL,
             stdout=out if out is not None else stdout,
             stderr=err if err is not None else stderr,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            creationflags=flags, start_new_session=tree and os.name != "nt", cwd=cwd,
         )
         deadline = monotonic() + timeout
+
+        def check_capture() -> None:
+            if any(handle is not None and os.fstat(handle.fileno()).st_size > capture_limit
+                   for handle in (out, err)):
+                raise ValueError("Subprocess output exceeded the capture limit")
+
+        def stop_tree() -> None:
+            if job is not None:
+                job.stop()
+            elif tree:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+
         try:
+            if job is not None:
+                job.start(process)
             while True:
                 token.check()
                 remaining = deadline - monotonic()
@@ -90,12 +116,18 @@ def run_owned(
                     code = process.wait(timeout=min(remaining, _POLL_SECONDS))
                     break
                 except subprocess.TimeoutExpired:
+                    check_capture()
                     emit_stdout()
             token.check()
+            stop_tree()
+            check_capture()
             emit_stdout()
         except BaseException as exc:
             try:
-                _stop(process)
+                try:
+                    stop_tree()
+                finally:
+                    _stop(process)
             except (OSError, subprocess.TimeoutExpired) as stop_error:
                 failure = RuntimeError(f"Could not reap the application-owned subprocess ({type(stop_error).__name__})")
                 raise failure from exc

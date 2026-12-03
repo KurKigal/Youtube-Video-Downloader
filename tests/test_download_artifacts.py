@@ -43,9 +43,9 @@ def install_engine(monkeypatch, extract):
                 self.processors.append(pp)
         def extract_info(self, url, download):
             def report(info):
-                for pp in self.processors: pp.record(info)
+                for pp in self.processors: pp.run(info)
             return extract(self.options, report)
-    monkeypatch.setattr("youtube_downloader.services.downloader.yt_dlp.YoutubeDL", Engine)
+    monkeypatch.setattr("yt_dlp.YoutubeDL", Engine)
 
 
 def completed(options, report, *, name="final.mp4", acodec="aac"):

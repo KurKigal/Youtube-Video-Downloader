@@ -67,10 +67,10 @@ def fake_extraction(monkeypatch, extract):
             info = extract(self.opts)
             if info and info.get("filepath"):
                 for processor in self.postprocessors:
-                    processor.record(info)
+                    processor.run(info)
             return info
 
-    monkeypatch.setattr("youtube_downloader.services.downloader.yt_dlp.YoutubeDL", FakeYoutubeDL)
+    monkeypatch.setattr("yt_dlp.YoutubeDL", FakeYoutubeDL)
 
 
 @pytest.mark.parametrize("suffix", [".webm", ".mp4"])

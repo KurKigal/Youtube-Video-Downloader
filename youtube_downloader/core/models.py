@@ -167,6 +167,7 @@ class DownloadRequest:
     allow_quality_fallback: bool = False
     recovery_key: str | None = None
     unavailable_reason: str | None = None
+    prefer_standalone: bool = False
 
 
 class ProgressStage(str, Enum):

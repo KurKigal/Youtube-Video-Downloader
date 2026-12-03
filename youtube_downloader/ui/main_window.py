@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMenu,
     QMainWindow,
     QMessageBox,
     QProgressBar,
@@ -44,7 +45,7 @@ from youtube_downloader.core.urls import normalize_youtube_url
 from youtube_downloader.core.progress import byte_label
 from youtube_downloader.services.analyzer import MediaAnalyzer
 from youtube_downloader.services.dependencies import DependencyService
-from youtube_downloader.services.dependency_repair import DependencyRepairService
+from youtube_downloader.services.component_manager import ManagedComponentService
 from youtube_downloader.services.downloader import YtDlpBackend
 from youtube_downloader.services.engine_config import EngineConfig
 from youtube_downloader.ui.workers import (
@@ -291,7 +292,7 @@ class MainWindow(QMainWindow):
         self.dependencies = DependencyService()
         self.analyzer = MediaAnalyzer(self.dependencies)
         self.backend = YtDlpBackend(self.dependencies)
-        self.repair_service = DependencyRepairService(self.dependencies)
+        self.repair_service = ManagedComponentService(self.dependencies)
         self.analysis = None
         self._analysis_config = EngineConfig()
         self._download_batch: DownloadBatch | None = None
@@ -343,6 +344,10 @@ class MainWindow(QMainWindow):
         self.engine_label.setObjectName("EngineStatus")
         self.engine_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         header.addWidget(self.engine_label, 0, Qt.AlignmentFlag.AlignTop)
+        self.components_button = QPushButton("Bileşenler")
+        self.components_button.setObjectName("Ghost")
+        self.components_button.clicked.connect(self._manage_components)
+        header.addWidget(self.components_button, 0, Qt.AlignmentFlag.AlignTop)
         outer.addLayout(header)
 
         url_card = self._card()
@@ -430,6 +435,10 @@ class MainWindow(QMainWindow):
         self.cookies_combo.addItem("Brave çerezleri", "brave")
         self.cookies_combo.currentIndexChanged.connect(self._authentication_changed)
         self._add_field(options, "Oturum / kısıtlı videolar", self.cookies_combo)
+        self.standalone_option = QCheckBox("Bağımsız yt-dlp motorunu kullan")
+        self.standalone_option.setToolTip("Uygun doğrudan aktarımlar baştan başlar. Diğer formatlarda gömülü motor kullanılır.")
+        self.standalone_option.toggled.connect(self._authentication_changed)
+        options.addWidget(self.standalone_option)
 
         path_label = self._field_label("Kayıt konumu")
         options.addWidget(path_label)
@@ -616,6 +625,10 @@ class MainWindow(QMainWindow):
     def _refresh_dependencies(self) -> list[str]:
         statuses = self.dependencies.check_all()
         self._dependency_statuses = {item.name: item for item in statuses}
+        standalone = self._dependency_statuses.get("Bağımsız yt-dlp")
+        self.standalone_option.setEnabled(bool(standalone and standalone.available))
+        if not self.standalone_option.isEnabled():
+            self.standalone_option.setChecked(False)
         missing = [item.name for item in statuses if item.required and not item.available]
         if missing:
             self.engine_label.setProperty("state", "warning")
@@ -634,6 +647,7 @@ class MainWindow(QMainWindow):
         idle = self._can_start_operation()
         self.url_input.setEnabled(idle)
         self.analyze_button.setEnabled(idle)
+        self.components_button.setEnabled(idle)
         self.options_card.setEnabled(idle)
         self.playlist_card.setEnabled(idle)
         self.download_button.setEnabled(idle and self._analysis_auth_matches())
@@ -788,6 +802,40 @@ class MainWindow(QMainWindow):
             if name in self._dependency_statuses and not self._dependency_statuses[name].available
         }
 
+    def _manage_components(self) -> None:
+        if not self._can_start_operation():
+            return
+        menu = QMenu(self)
+        status = menu.addAction("Sürüm ve bileşen durumu")
+        menu.addSeparator()
+        actions = {
+            menu.addAction("yt-dlp güncellemesini denetle"): {"check-engine"},
+            menu.addAction("yt-dlp kur / güncelle"): {"yt-dlp"},
+            menu.addAction("FFmpeg / FFprobe kur / onar"): {"FFmpeg"},
+            menu.addAction("Deno kur / onar"): {"Deno"},
+            menu.addAction("Önceki nesle dön"): {"rollback"},
+        }
+        choice = menu.exec(self.components_button.mapToGlobal(self.components_button.rect().bottomLeft()))
+        if choice in actions:
+            self._start_dependency_repair(actions[choice])
+        elif choice is status:
+            self._show_component_status()
+
+    def _show_component_status(self) -> None:
+        box = QMessageBox(self)
+        box.setWindowTitle("Motor bileşenleri")
+        box.setTextFormat(Qt.TextFormat.PlainText)
+        box.setText("\n".join(
+            f"{item.name} · {item.version or 'sürüm bilinmiyor'} · {item.source or 'kaynak yok'} · "
+            f"{'hazır' if item.available else 'hazır değil'}" + (f" · {item.hint}" if item.hint else "")
+            for item in self._dependency_statuses.values()
+        ))
+        paths = [f"{item.name} · {item.path}" for item in self._dependency_statuses.values() if item.path]
+        if paths:
+            box.setDetailedText("\n".join(paths))
+        box.addButton(QMessageBox.StandardButton.Close)
+        box.exec()
+
     def maybe_offer_dependency_repair(self) -> None:
         if not self._can_start_operation() or self._startup_repair_prompt_shown or os.name != "nt":
             return
@@ -826,7 +874,7 @@ class MainWindow(QMainWindow):
         box.setText(message)
         box.setInformativeText(
             "Otomatik kurulum dosyaları doğrulandıktan sonra "
-            "%LOCALAPPDATA%\\YouTube-Downloader-V2\\bin klasörüne yerleştirir."
+            "%LOCALAPPDATA%\\YouTube-Downloader-V2\\components klasörüne yerleştirir."
         )
         if technical_detail:
             box.setDetailedText(redact_technical_detail(technical_detail))
@@ -877,6 +925,13 @@ class MainWindow(QMainWindow):
         self.cancel_button.setEnabled(False)
 
         if result.success:
+            if not result.installed and result.details:
+                self.status_label.setText("Bileşen işlemi tamamlandı")
+                self.progress_item.setText(redact_technical_detail(result.details))
+                self.progress_detail.clear()
+                self.progress.setValue(100)
+                self.progress_percent.setText("100%")
+                return
             self.status_label.setText("Sistem bileşenleri hazır")
             self.progress_item.setText("Kurulum ve doğrulama tamamlandı")
             self.progress.setValue(100)
@@ -954,15 +1009,16 @@ class MainWindow(QMainWindow):
             self.path_display.setToolTip(str(self.save_path))
 
     def _analysis_auth_matches(self) -> bool:
-        return self.analysis is not None and self.cookies_combo.currentData() == self._analysis_config.browser_cookies
+        return (self.analysis is not None and self.cookies_combo.currentData() == self._analysis_config.browser_cookies
+                and self.standalone_option.isChecked() == self._analysis_config.prefer_standalone)
 
     def _authentication_changed(self) -> None:
         self._sync_operation_controls()
         if self.analysis is not None and self._can_start_operation():
             if not self._analysis_auth_matches():
-                self.status_label.setText("Oturum seçimi değişti")
-                self.progress_detail.setText("İndirmeden önce bağlantıyı yeni oturumla analiz edin.")
-            elif self.status_label.text() == "Oturum seçimi değişti":
+                self.status_label.setText("Motor veya oturum seçimi değişti")
+                self.progress_detail.setText("İndirmeden önce bağlantıyı yeni ayarlarla analiz edin.")
+            elif self.status_label.text() == "Motor veya oturum seçimi değişti":
                 self.status_label.setText("İndirmeye hazır")
                 self.progress_detail.clear()
 
@@ -976,7 +1032,8 @@ class MainWindow(QMainWindow):
 
         try:
             url = normalize_youtube_url(url).url
-            config = EngineConfig(browser_cookies=self.cookies_combo.currentData())
+            config = EngineConfig(browser_cookies=self.cookies_combo.currentData(),
+                                  prefer_standalone=self.standalone_option.isChecked())
         except ValueError as exc:
             QMessageBox.warning(self, "Geçersiz bağlantı", redact_technical_detail(exc))
             return
@@ -1130,6 +1187,7 @@ class MainWindow(QMainWindow):
                 allow_quality_fallback=bool(quality and quality.intent is QualityIntent.EXACT
                                             and self.quality_fallback.isChecked()),
                 unavailable_reason=unavailable,
+                prefer_standalone=self._analysis_config.prefer_standalone,
             ), position)
             for url, position, unavailable in selected
             if url or unavailable

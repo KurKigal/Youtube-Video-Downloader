@@ -31,7 +31,7 @@ def install_extractor(monkeypatch, response):
             calls.append((url, download, self.options))
             return response(url)
 
-    monkeypatch.setattr("youtube_downloader.services.analyzer.yt_dlp.YoutubeDL", Extractor)
+    monkeypatch.setattr("yt_dlp.YoutubeDL", Extractor)
     return calls
 
 

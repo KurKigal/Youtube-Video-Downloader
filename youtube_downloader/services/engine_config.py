@@ -9,6 +9,7 @@ from youtube_downloader.core.errors import InvalidEngineConfiguration, LocalDiag
 @dataclass(frozen=True, slots=True)
 class EngineConfig:
     browser_cookies: str | None = None
+    prefer_standalone: bool = False
 
     def __post_init__(self) -> None:
         browsers = {"chrome", "edge", "firefox", "brave"}
@@ -26,6 +27,8 @@ class EngineRuntime:
 
 
 def discover_runtime(dependencies) -> EngineRuntime:
+    if hasattr(dependencies, "runtime_paths"):
+        return EngineRuntime(*dependencies.runtime_paths())
     return EngineRuntime(dependencies.ffmpeg_path(), dependencies.ffprobe_path(), dependencies.deno_path())
 
 

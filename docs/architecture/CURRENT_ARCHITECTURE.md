@@ -21,6 +21,8 @@ retry. Verified session-only transfer checkpoints and capacity checks run within
 Phase 01's artifact boundaries. See [DOWNLOAD_ENGINE_POLICY.md](DOWNLOAD_ENGINE_POLICY.md)
 and the [Phase 02 implementation report](../reports/PHASE_02_IMPLEMENTATION_REPORT.md).
 
+**Phase 03 addendum.** The opt-in standalone yt-dlp adapter uses structured metadata and progress, with Windows process-tree ownership. The common backend retains the embedded path for operations that need guarded recovery or native yt-dlp processing. Components now install into immutable private generations and select an active set atomically. See [ADR-001](decisions/ADR-001-DOWNLOAD-ENGINE.md) and the [Phase 03 report](../reports/PHASE_03_IMPLEMENTATION_REPORT.md).
+
 ## Components and dependency direction
 
 `main.py:1-5` and the console entry in `pyproject.toml:19-20` both call

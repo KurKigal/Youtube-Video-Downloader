@@ -390,6 +390,34 @@ def test_repair_success_notification_details_are_bounded_and_redacted(window):
     assert len(window.progress_detail.text()) < 300
 
 
+def test_phase03_component_menu_routes_only_selected_component(window, monkeypatch):
+    from youtube_downloader.ui import main_window
+
+    calls = []
+
+    class TestMenu:
+        def __init__(self, _parent):
+            self.actions = []
+
+        def addAction(self, label):
+            self.actions.append(label)
+            return label
+
+        def addSeparator(self):
+            pass
+
+        def exec(self, _position):
+            return next(label for label in self.actions if label == "Deno kur / onar")
+
+    monkeypatch.setattr(main_window, "QMenu", TestMenu)
+    monkeypatch.setattr(window, "_start_dependency_repair", calls.append)
+    window._manage_components()
+    assert calls == [{"Deno"}]
+    window._closing = True
+    window._manage_components()
+    assert calls == [{"Deno"}]
+
+
 def test_stab004_terminal_signal_does_not_release_still_running_thread(window, app, monkeypatch):
     release = threading.Event()
 

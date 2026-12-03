@@ -2,11 +2,15 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import re
 import shutil
 import subprocess
 import sys
 from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path
+
+from .component_store import ComponentStore
 
 
 APP_DIR_NAME = "YouTube-Downloader-V2"
@@ -20,22 +24,69 @@ class DependencyStatus:
     path: str = ""
     required: bool = True
     hint: str = ""
+    source: str = ""
 
 
 class DependencyService:
+    @cached_property
+    def managed_store(self) -> ComponentStore:
+        return ComponentStore(self.user_data_dir() / "components")
+
+    def managed_snapshot(self) -> dict:
+        return self.managed_store.snapshot()[0]
+
+    def standalone_path(self) -> str | None:
+        engine = self.managed_snapshot().get("yt-dlp")
+        return str(self.managed_store.path(engine, "yt-dlp.exe")) if engine else None
+
+    def runtime_paths(self, active: dict | None = None) -> tuple[str | None, str | None, str | None]:
+        active = self.managed_snapshot() if active is None else active
+        ffmpeg = active.get("FFmpeg")
+        deno = active.get("Deno")
+        pair = (tuple(str(self.managed_store.path(ffmpeg, f"{name}.exe")) for name in ("ffmpeg", "ffprobe"))
+                if ffmpeg else (self.find_executable("ffmpeg"), self.find_executable("ffprobe")))
+        return *pair, str(self.managed_store.path(deno, "deno.exe")) if deno else self.find_executable("deno")
+
     def check_all(self) -> list[DependencyStatus]:
-        return [
+        active, _, recovered = self.managed_store.snapshot()
+        ffmpeg, ffprobe, deno = self.runtime_paths(active)
+        engine = active.get("yt-dlp")
+        statuses = [
             self._check_python_package("yt-dlp", "yt_dlp", required=True),
             self._check_python_package("yt-dlp-ejs", "yt_dlp_ejs", required=True),
-            self._check_executable("FFmpeg", "ffmpeg", required=True),
-            self._check_executable("FFprobe", "ffprobe", required=True),
+            self._check_executable("FFmpeg", "ffmpeg", required=True, resolved_path=ffmpeg,
+                                   source="Yönetilen" if "FFmpeg" in active else "Harici"),
+            self._check_executable("FFprobe", "ffprobe", required=True, resolved_path=ffprobe,
+                                   source="Yönetilen" if "FFmpeg" in active else "Harici"),
             self._check_executable(
                 "Deno",
                 "deno",
                 required=True,
                 hint="YouTube formatlarının eksiksiz çözümlenmesi için Deno gerekir.",
+                resolved_path=deno,
+                source="Yönetilen" if "Deno" in active else "Harici",
             ),
         ]
+        if engine:
+            engine_path = str(self.managed_store.path(engine, "yt-dlp.exe"))
+            standalone = self._check_executable("Bağımsız yt-dlp", "yt-dlp", False, resolved_path=engine_path,
+                                                source="Yönetilen", hint="Önceki nesil etkin" if recovered else "")
+            statuses.extend((standalone, DependencyStatus("Bağımsız EJS", standalone.available and statuses[-1].available,
+                                                           engine["version"], required=False,
+                                                           hint="YouTube doğrulama testi ayrı yapılır.",
+                                                           source="Resmî yt-dlp içinde")))
+        else:
+            statuses.append(DependencyStatus("Bağımsız yt-dlp", False, required=False,
+                                             hint="Yönetilen kurulum yok"))
+        external_engine = self.find_executable("yt-dlp")
+        if external_engine:
+            statuses.append(self._check_executable("Harici yt-dlp", "yt-dlp", False,
+                                                   resolved_path=external_engine,
+                                                   hint="Uygulama bu çalıştırılabilir dosyayı motor olarak seçmez."))
+        if recovered:
+            statuses.append(DependencyStatus("Yönetilen bileşen nesli", bool(active), required=False,
+                                             hint="Etkin nesil doğrulanamadı. Önceki geçerli seçim kullanılıyor."))
+        return statuses
 
     @staticmethod
     def user_data_dir() -> Path:
@@ -103,13 +154,13 @@ class DependencyService:
         return None if path and pending and cls._is_managed_path(path) else path
 
     def deno_path(self) -> str | None:
-        return self.find_executable("deno")
+        return self.runtime_paths()[2]
 
     def ffmpeg_path(self) -> str | None:
-        return self.find_executable("ffmpeg")
+        return self.runtime_paths()[0]
 
     def ffprobe_path(self) -> str | None:
-        return self.find_executable("ffprobe")
+        return self.runtime_paths()[1]
 
     @staticmethod
     def version_args(command: str) -> tuple[str, ...]:
@@ -125,11 +176,12 @@ class DependencyService:
         return ("--version",)
 
     @classmethod
-    def _check_executable(cls, name: str, command: str, required: bool, hint: str = "") -> DependencyStatus:
+    def _check_executable(cls, name: str, command: str, required: bool, hint: str = "", *,
+                          resolved_path: str | None = None, source: str = "Harici") -> DependencyStatus:
         if cls.repair_recovery_pending():
             recovery_hint = "Yarım kalan veya etkin onarım bulundu. Kullanıcı-yerel bileşenler kullanılmıyor; kurtarma yedeklerini koruyun."
             hint = f"{hint} {recovery_hint}".strip()
-        path = cls.find_executable(command)
+        path = resolved_path or cls.find_executable(command)
         if not path:
             return DependencyStatus(name, False, required=required, hint=hint)
         try:
@@ -142,11 +194,17 @@ class DependencyService:
             )
             first_line = (completed.stdout or completed.stderr).strip().splitlines()
             version = first_line[0] if first_line else ""
-            available = completed.returncode == 0
+            available = completed.returncode == 0 and bool(version)
+            if available and command in {"ffmpeg", "ffprobe"}:
+                available = version.lower().startswith(f"{command} version ")
+            if available and command == "deno":
+                match = re.match(r"deno (\d+)\.(\d+)\.(\d+)", version)
+                available = bool(match and tuple(map(int, match.groups())) >= (2, 3, 0))
         except Exception:
             version = ""
             available = False
-        return DependencyStatus(name, available, version=version, path=str(Path(path)), required=required, hint=hint)
+        return DependencyStatus(name, available, version=version, path=str(Path(path)), required=required,
+                                hint=hint, source=source)
 
     @staticmethod
     def _check_python_package(name: str, module: str, required: bool) -> DependencyStatus:
@@ -159,4 +217,4 @@ class DependencyService:
             version = package_version(name)
         except Exception:
             pass
-        return DependencyStatus(name, True, version=version, required=required)
+        return DependencyStatus(name, True, version=version, required=required, source="Gömülü Python")
