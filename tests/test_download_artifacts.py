@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from youtube_downloader.core.models import AudioFormat, DownloadRequest, MediaType, VideoProfile
+from youtube_downloader.core.models import AudioFormat, DownloadRequest, MediaType, ProgressStage, QualityOption, VideoProfile
 from youtube_downloader.core.operation import CancellationToken
 from youtube_downloader.services.artifacts import AttemptArtifacts
 from youtube_downloader.services.downloader import YtDlpBackend
@@ -13,6 +13,7 @@ from youtube_downloader.services.media_probe import ProbeResult
 
 VIDEO = ProbeResult("mp4", "h264", "aac", 64, 64, 10, .2, 44100, 1)
 AUDIO = ProbeResult("mp3", None, "mp3", duration=.2, audio_sample_rate=44100, audio_channels=1)
+VIDEO_URL = "https://www.youtube.com/watch?v=abC123Def45"
 
 
 class NoDependencies:
@@ -29,7 +30,7 @@ def backend(monkeypatch):
 
 @pytest.fixture
 def media_request(tmp_path):
-    return DownloadRequest("https://example.invalid", tmp_path, MediaType.VIDEO, video_profile=VideoProfile.BEST_QUALITY)
+    return DownloadRequest(VIDEO_URL, tmp_path, MediaType.VIDEO, video_profile=VideoProfile.BEST_QUALITY)
 
 
 def install_engine(monkeypatch, extract):
@@ -38,8 +39,8 @@ def install_engine(monkeypatch, extract):
         def __enter__(self): return self
         def __exit__(self, *args): return False
         def add_post_processor(self, pp, when):
-            assert when == "after_move"
-            self.processors.append(pp)
+            if when == "after_move":
+                self.processors.append(pp)
         def extract_info(self, url, download):
             def report(info):
                 for pp in self.processors: pp.record(info)
@@ -53,6 +54,42 @@ def completed(options, report, *, name="final.mp4", acodec="aac"):
     info = {"filepath": str(output), "title": "Synthetic", "acodec": acodec}
     report(info)
     return info
+
+
+def test_eng005_selected_audio_is_required_even_when_final_metadata_loses_it(backend, media_request, monkeypatch):
+    monkeypatch.setattr("youtube_downloader.services.media_probe.MediaProbeService.probe",
+                        lambda *a, **kw: replace(VIDEO, audio_codec=None))
+
+    def extract(options, report):
+        next(options["format"]({"formats": [{
+            "format_id": "combined", "height": 64, "protocol": "https", "ext": "mp4",
+            "vcodec": "avc1", "acodec": "aac", "url": "https://example.invalid/clip.mp4",
+        }]}))
+        return completed(options, report, acodec=None)
+
+    install_engine(monkeypatch, extract)
+    result = backend.download(media_request)
+    assert result.error_code == "invalid_output"
+    assert "audio stream required" in result.error_detail
+    assert not (media_request.output_dir / "final.mp4").exists()
+
+
+def test_eng005_opt_in_fallback_reports_a_proven_output_quality_difference(backend, media_request, monkeypatch):
+    media_request = replace(media_request, quality=QualityOption(64, fps=20), allow_quality_fallback=True)
+
+    def extract(options, report):
+        next(options["format"]({"formats": [{
+            "format_id": "combined", "height": 64, "fps": 20, "protocol": "https", "ext": "mp4",
+            "vcodec": "avc1", "acodec": "aac", "url": "https://example.invalid/clip.mp4",
+        }]}))
+        return completed(options, report)
+
+    install_engine(monkeypatch, extract)
+    result = backend.download(media_request)
+    assert result.success and result.output_validated
+    assert result.quality_report.selection.fallback_reason
+    assert result.quality_report.selection.source.fps == 20
+    assert result.quality_report.actual.fps == 10
 
 
 @pytest.mark.parametrize("name", ["final.part", "final.ytdl", "final.part-Frag0", "final.json", "final.jpg", "final.vtt"])
@@ -125,7 +162,8 @@ def test_data002_renamed_audio_final_wins_over_separate_intermediates(backend, m
 
 def test_data002_each_playlist_item_has_independent_private_output(backend, media_request, monkeypatch):
     install_engine(monkeypatch, lambda options, report: completed(options, report))
-    first, second = backend.download(media_request), backend.download(replace(media_request, url="https://example.invalid/second"))
+    first = backend.download(media_request)
+    second = backend.download(replace(media_request, url="https://www.youtube.com/watch?v=abC123Def46"))
     assert first.success and second.success and first.output_path != second.output_path
     assert first.output_path.read_bytes() == second.output_path.read_bytes()
 
@@ -143,7 +181,7 @@ def test_stab003_operational_faults_always_return_failed_result(backend, media_r
             options["progress_hooks"][0]({"status": "downloading"})
             return completed(options, report)
         install_engine(monkeypatch, extract)
-        progress = fail
+        progress = lambda event: fail() if event.stage is ProgressStage.DOWNLOADING else None
     if stage == "probe": monkeypatch.setattr("youtube_downloader.services.media_probe.MediaProbeService.probe", fail)
     if stage == "finalize": monkeypatch.setattr(AttemptArtifacts, "publish", fail)
     result = backend.download(media_request, progress)
@@ -195,6 +233,8 @@ def test_stab002_late_cancellation_preserves_committed_success(backend, media_re
 
 def test_stab003_completion_notification_failure_keeps_committed_result(backend, media_request, monkeypatch):
     install_engine(monkeypatch, lambda options, report: completed(options, report))
-    def callback(progress): raise RuntimeError("completion notification failed")
+    def callback(progress):
+        if progress.stage is ProgressStage.COMPLETED:
+            raise RuntimeError("completion notification failed")
     result = backend.download(media_request, callback)
     assert result.success and result.output_validated and "notification failed" in result.error_detail

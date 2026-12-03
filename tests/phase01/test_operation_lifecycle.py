@@ -34,7 +34,7 @@ from youtube_downloader.ui.workers import (
 
 
 def analysis_result():
-    return AnalysisResult("https://example.invalid/media", "Synthetic media", False, [], [])
+    return AnalysisResult("https://www.youtube.com/watch?v=abcdefghijk", "Synthetic media", False, [], [])
 
 
 def request_for(tmp_path):
@@ -77,7 +77,7 @@ def window(app, monkeypatch, tmp_path):
     view.save_path = tmp_path
     view.path_display.setText(str(tmp_path))
     view._confirm_close_active_operation = lambda: True
-    view.url_input.setText("https://example.invalid/media")
+    view.url_input.setText("https://www.youtube.com/watch?v=abcdefghijk")
     view.show()
     app.processEvents()
     yield view
@@ -223,7 +223,7 @@ class BlockingService:
                 token.check()
         token.check()
 
-    def analyze(self, url, *, token):
+    def analyze(self, url, *, config, token):
         self._work(token)
         return analysis_result()
 
@@ -534,12 +534,12 @@ app = QApplication([])
 window = MainWindow()
 window._confirm_close_active_operation = lambda: True
 release = threading.Event()
-def analyze(url, *, token):
+def analyze(url, *, config, token):
     release.wait(3)
     token.check()
     return AnalysisResult(url, 'Synthetic', False, [], [])
 window.analyzer = SimpleNamespace(analyze=analyze)
-window.url_input.setText('https://example.invalid/media')
+window.url_input.setText('https://www.youtube.com/watch?v=abcdefghijk')
 window.show()
 window.analyze_url()
 QTimer.singleShot(30, app.quit)

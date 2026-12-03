@@ -7,6 +7,7 @@ from uuid import uuid4
 
 from PySide6.QtCore import QObject, Signal, Slot
 
+from youtube_downloader.core.batch import DownloadAttempt, DownloadAttemptResult
 from youtube_downloader.core.errors import ErrorCode, classify_error
 from youtube_downloader.core.models import DownloadProgress, DownloadRequest, DownloadResult
 from youtube_downloader.core.operation import CancellationToken, OperationCancelled
@@ -14,6 +15,7 @@ from youtube_downloader.core.results import BatchState, summarize_results
 from youtube_downloader.services.analyzer import MediaAnalyzer
 from youtube_downloader.services.dependency_repair import DependencyRepairService
 from youtube_downloader.services.downloader import YtDlpBackend
+from youtube_downloader.services.engine_config import EngineConfig
 from youtube_downloader.services.thumbnail import fetch_thumbnail
 
 
@@ -71,10 +73,11 @@ class _OperationWorker(QObject):
 
 class AnalysisWorker(_OperationWorker):
     def __init__(self, analyzer: MediaAnalyzer, url: str, operation_id: str | None = None,
-                 token: CancellationToken | None = None):
+                 token: CancellationToken | None = None, *, config: EngineConfig | None = None):
         super().__init__(OperationKind.ANALYSIS, operation_id, token)
         self.analyzer = analyzer
         self.url = url
+        self.config = config
 
     @Slot()
     def run(self) -> None:
@@ -82,7 +85,7 @@ class AnalysisWorker(_OperationWorker):
             return
         try:
             self.token.check()
-            result = self.analyzer.analyze(self.url, token=self.token)
+            result = self.analyzer.analyze(self.url, config=self.config, token=self.token)
             self.token.check()
             thumbnail = fetch_thumbnail(result.thumbnail, token=self.token)
             with self.token.finalize():
@@ -95,16 +98,49 @@ class AnalysisWorker(_OperationWorker):
 
 class DownloadWorker(_OperationWorker):
     def __init__(self, backend: YtDlpBackend, requests: list[DownloadRequest],
-                 operation_id: str | None = None, token: CancellationToken | None = None):
+                 operation_id: str | None = None, token: CancellationToken | None = None,
+                 *, attempt: DownloadAttempt | None = None):
         super().__init__(OperationKind.DOWNLOAD, operation_id, token)
         self.backend = backend
         self.requests = tuple(requests)
+        self.attempt = attempt
 
     @staticmethod
     def _failed_result(exc: Exception) -> DownloadResult:
         error = classify_error(exc)
         return DownloadResult(False, "Video", error_code=error.code.value,
                               error_message=error.user_message, error_detail=error.technical_message)
+
+    def _settle_download(self, results: list[DownloadResult], error: Exception | None = None) -> None:
+        if self.attempt is None and error is not None:
+            state = OperationState.CANCELLED if isinstance(error, OperationCancelled) else OperationState.FAILED
+            self._settle(state, tuple(results), error)
+            return
+        if error is not None:
+            results.extend(self._failed_result(error) for _ in self.requests[len(results):])
+
+        summary = summarize_results(results)
+        if summary.state is BatchState.COMPLETED:
+            state = OperationState.COMPLETED
+        elif summary.cancelled and not summary.failures:
+            state = OperationState.CANCELLED
+        else:
+            state = OperationState.FAILED
+
+        payload = tuple(results)
+        if self.attempt is not None:
+            missing = []
+            for path in self.attempt.committed_paths:
+                if self.token.cancelled:
+                    break
+                try:
+                    if path.is_file() and not path.is_symlink():
+                        continue
+                except OSError:
+                    pass
+                missing.append(path)
+            payload = DownloadAttemptResult(self.attempt, payload, tuple(missing))
+        self._settle(state, payload)
 
     @Slot()
     def run(self) -> None:
@@ -122,12 +158,14 @@ class DownloadWorker(_OperationWorker):
 
                 def report(progress: DownloadProgress, i=index + 1):
                     self.token.check()
-                    if total > 1:
-                        progress = replace(progress, status=f"{i}/{total} · {progress.status}")
-                    self.progress.emit(self.operation_id, progress)
+                    self.progress.emit(self.operation_id, replace(progress, item_index=i, item_count=total))
 
                 try:
-                    result = self.backend.download(request, report, token=self.token)
+                    if request.unavailable_reason:
+                        result = DownloadResult(False, "Playlist öğesi", error_code=ErrorCode.VIDEO_UNAVAILABLE.value,
+                                                error_message=request.unavailable_reason)
+                    else:
+                        result = self.backend.download(request, report, token=self.token)
                     if not isinstance(result, DownloadResult):
                         raise TypeError("Download backend returned an invalid result")
                 except OperationCancelled as exc:
@@ -139,18 +177,9 @@ class DownloadWorker(_OperationWorker):
                     results.extend(self._failed_result(OperationCancelled()) for _ in self.requests[index + 1:])
                     break
 
-            summary = summarize_results(results)
-            if summary.state is BatchState.COMPLETED:
-                state = OperationState.COMPLETED
-            elif summary.cancelled and not summary.failures:
-                state = OperationState.CANCELLED
-            else:
-                state = OperationState.FAILED
-            self._settle(state, tuple(results))
-        except OperationCancelled as exc:
-            self._settle(OperationState.CANCELLED, tuple(results), exc)
+            self._settle_download(results)
         except Exception as exc:
-            self._settle(OperationState.FAILED, tuple(results), exc)
+            self._settle_download(results, exc)
 
 
 class DependencyRepairWorker(_OperationWorker):

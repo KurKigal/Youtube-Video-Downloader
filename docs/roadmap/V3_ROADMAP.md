@@ -24,12 +24,11 @@ Global constraints: retain PySide6, current source and functionality; local-firs
 
 ## Phase 02 — Download Engine V2
 
-- Objective/scope: shared analysis/download auth/runtime configuration; meaningful resolution/FPS/codec/HDR semantics, playlist sampling/fallback, staged progress, item-aware retry/resume, disk preflight and typed errors.
-- Exclusions: independent engine installer, persistent queue/history, subtitles/advanced output settings and UI redesign.
-- Dependencies/modules: 01 contracts; analyzer/downloader/formats/models/errors, main_window selection/retry.
-- Deliverables: tested option builder/format resolver, per-item outcomes and realistic protocol-specific resume capability reporting.
-- Risks/rollback: selectors regress accessible sources or transcode unexpectedly; compare recorded extractor fixtures across profiles and retain old-compatible defaults. Revert resolver/config together, preserve part files with provenance.
-- Gate: analyze/download options agree; unavailable first playlist entry does not block valid later entries; retries exclude completed children; no universal pause promise.
+- Scope covers ENG-003 through ENG-009 in the embedded engine. Shared authentication and runtime configuration, URL validation, playlist sampling, format intent, staged progress, selective retry, owned HTTP recovery and capacity estimates build on the Phase 01 ownership and operation contracts.
+- The delivered controls show sampled playlist capabilities, explicit format fallback and separate failed-item and cancelled-item retries. Requests retain the original configuration, with the original authentication choice required at retry. See the [engine policy](../architecture/DOWNLOAD_ENGINE_POLICY.md).
+- Phase 03 owns independent engine management. Phase 04 owns persistent queue and task state. Phase 06 owns advanced media options. Phase 07 owns the UI redesign.
+- The selected gate covers option consistency, stable playlist rows, format and output validation, transfer and processing progress, Qt retry guards, controlled HTTP resume and restart, and storage-failure preservation. Platform and runtime limitations remain part of the phase disposition. See the [implementation report](../reports/PHASE_02_IMPLEMENTATION_REPORT.md) and [test report](../reports/PHASE_02_TEST_REPORT.md).
+- A reviewed revert should preserve user outputs and leave unknown artifacts outside application cleanup. Session checkpoints use the owning attempt's lifecycle.
 
 ## Phase 03 — Dependency & Engine Management
 

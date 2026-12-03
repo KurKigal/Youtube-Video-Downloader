@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from contextlib import ExitStack
 import subprocess
 import tempfile
@@ -46,6 +46,7 @@ def run_owned(
     timeout: float,
     stdout: int = subprocess.PIPE,
     stderr: int = subprocess.PIPE,
+    on_stdout: Callable[[bytes], None] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """Run and reap a direct child created by this application.
 
@@ -54,9 +55,23 @@ def run_owned(
     """
     token = token or CancellationToken()
     token.check()
+    if on_stdout is not None and stdout != subprocess.PIPE:
+        raise ValueError("A stdout progress reader requires captured stdout")
     with ExitStack() as stack:
-        out = stack.enter_context(tempfile.TemporaryFile()) if stdout == subprocess.PIPE else None
+        progress = None
+        if on_stdout is not None:
+            out = stack.enter_context(tempfile.NamedTemporaryFile(delete_on_close=False))
+            # Open a separate handle so reads cannot change the child writer's offset.
+            progress = stack.enter_context(open(out.name, "rb"))
+        else:
+            out = stack.enter_context(tempfile.TemporaryFile()) if stdout == subprocess.PIPE else None
         err = stack.enter_context(tempfile.TemporaryFile()) if stderr == subprocess.PIPE else None
+
+        def emit_stdout() -> None:
+            if progress is not None and on_stdout is not None:
+                if chunk := progress.read(64 * 1024):
+                    on_stdout(chunk)
+
         token.check()
         process = subprocess.Popen(
             args, stdin=subprocess.DEVNULL,
@@ -75,8 +90,9 @@ def run_owned(
                     code = process.wait(timeout=min(remaining, _POLL_SECONDS))
                     break
                 except subprocess.TimeoutExpired:
-                    continue
+                    emit_stdout()
             token.check()
+            emit_stdout()
         except BaseException as exc:
             try:
                 _stop(process)
@@ -84,4 +100,5 @@ def run_owned(
                 failure = RuntimeError(f"Could not reap the application-owned subprocess ({type(stop_error).__name__})")
                 raise failure from exc
             raise
-        return subprocess.CompletedProcess(args, code, _read_capture(out), _read_capture(err))
+        return subprocess.CompletedProcess(args, code, None if progress is not None else _read_capture(out),
+                                           _read_capture(err))

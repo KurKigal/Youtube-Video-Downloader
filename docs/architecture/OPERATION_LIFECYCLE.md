@@ -85,8 +85,11 @@ download. The startup repair offer checks admission before running health probes
 
 `_schedule_retry` captures the originating completed outcome and rechecks it when
 the timer fires. A newer operation invalidates the timer even if that newer work
-has already finished. No new selective playlist retry behavior is added; that
-remains ENG-007/Phase 02.
+has already finished. Phase 02 adds separate failed-item and cancelled-item
+actions. Each request also checks the current batch revision and browser
+selection. The original positions, request snapshots and committed results stay
+with the batch. Each retry takes a new operation ID and older callbacks are
+rejected by the same registry. See [DOWNLOAD_ENGINE_POLICY.md](DOWNLOAD_ENGINE_POLICY.md).
 
 The existing idle startup and pre-download dependency version checks still run
 synchronously with bounded individual subprocess timeouts. They are not invoked

@@ -153,14 +153,14 @@ completed. Unknown cleanup data is not removed just to make the directory empty.
 Earlier operation errors are not erased by cleanup because failed attempts are
 not cleaned automatically.
 
-**Resume/reuse policy:** yt-dlp retry/fragment retry and `continuedl` operate within
-the current private attempt. A new retry creates a new attempt and does not
-automatically import old partial files or reuse a pre-existing completed file.
-This sacrifices automatic cross-attempt resume/reuse to avoid false ownership.
-Failed/cancelled private attempts remain available for explicit local recovery;
-they are not finished downloads. Verified cross-attempt reuse/resume requires a
-later provenance/manifest design (Phase 02/04). Successful clean attempts do not
-leave staging directories; unexpected leftovers are retained with a warning.
+**Resume/reuse policy.** yt-dlp retries and fragment retries stay within the
+current private attempt. Phase 02 creates a new private directory for each retry
+and may copy an independently verified prior prefix there. That prefix must be
+owned by the logical item and eligible under the strong-validator and byte-range
+checks in [DOWNLOAD_ENGINE_POLICY.md](DOWNLOAD_ENGINE_POLICY.md). The previous
+partial is preserved. Failed or cancelled private attempts remain available for
+local recovery, and unknown leftovers from successful attempts are retained with
+a warning. Successful item results refer only to validated, published media.
 
 ## Evidence and limits
 

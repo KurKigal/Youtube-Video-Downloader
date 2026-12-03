@@ -4,6 +4,7 @@ from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import subprocess
 from threading import Thread
+from urllib.parse import urlsplit
 
 import pytest
 import yt_dlp
@@ -11,6 +12,7 @@ import yt_dlp
 from youtube_downloader.core.errors import ErrorCode
 from youtube_downloader.core.models import AudioFormat, DownloadRequest, MediaType, VideoProfile
 from youtube_downloader.core.operation import CancellationToken
+from youtube_downloader.core.urls import MediaURL, URLIntent
 from youtube_downloader.services.dependencies import DependencyService
 from youtube_downloader.services.downloader import YtDlpBackend
 
@@ -18,6 +20,12 @@ from youtube_downloader.services.downloader import YtDlpBackend
 class MediaHandler(SimpleHTTPRequestHandler):
     def log_message(self, *args):
         pass
+
+
+def local_fixture_policy(url):
+    parts = urlsplit(url)
+    assert parts.scheme == "http" and parts.hostname == "127.0.0.1" and parts.port
+    return MediaURL(url=url, intent=URLIntent.VIDEO)
 
 
 @pytest.fixture
@@ -58,7 +66,7 @@ def test_real_embedded_engine_publishes_only_the_after_move_media(local_clip, tm
     url, original = local_clip
     before = original.read_bytes()
     output_dir = tmp_path / "Çıktı %(title)s alanı"
-    backend = YtDlpBackend()
+    backend = YtDlpBackend(url_policy=local_fixture_policy)
     request = DownloadRequest(
         url, output_dir, media_type, video_profile=VideoProfile.BEST_QUALITY, audio_format=AudioFormat.MP3,
     )
@@ -67,6 +75,10 @@ def test_real_embedded_engine_publishes_only_the_after_move_media(local_clip, tm
     assert result.output_validated
     assert result.output_path.parent == output_dir.resolve()
     assert result.output_path.suffix == extension and result.output_path.stat().st_size > 0
+    assert result.quality_report.output_audio_codec == ("aac" if media_type is MediaType.VIDEO else "mp3")
+    if media_type is MediaType.VIDEO:
+        assert result.quality_report.actual.height == 64
+        assert result.quality_report.actual.codec == "h264"
     assert list(output_dir.iterdir()) == [result.output_path]
     assert original.read_bytes() == before
 
@@ -82,7 +94,7 @@ def test_real_embedded_engine_progress_cancel_prevents_publication(local_clip, t
         if progress.status == "İndiriliyor":
             token.cancel()
 
-    result = YtDlpBackend().download(request, cancel_on_transfer, token=token)
+    result = YtDlpBackend(url_policy=local_fixture_policy).download(request, cancel_on_transfer, token=token)
     assert token.cancelled
     assert not result.success and not result.output_validated and result.output_path is None
     assert result.error_code == ErrorCode.CANCELLED.value, result.error_detail
@@ -113,9 +125,11 @@ def test_real_embedded_engine_merges_streams_and_excludes_intermediates(local_cl
 
     monkeypatch.setattr(yt_dlp, "YoutubeDL", LocalExtractor)
     output_dir = tmp_path / "merged download"
-    result = YtDlpBackend().download(DownloadRequest(url, output_dir, MediaType.VIDEO))
+    result = YtDlpBackend(url_policy=local_fixture_policy).download(DownloadRequest(url, output_dir, MediaType.VIDEO))
     assert result.success and result.output_validated, result.error_detail
     assert result.output_path.suffix == ".mp4"
+    assert result.quality_report.selection.format_ids == ("v", "a")
+    assert result.quality_report.processing == "merged"
     assert list(output_dir.iterdir()) == [result.output_path]
 
 
@@ -133,7 +147,7 @@ def test_real_embedded_engine_accepts_in_place_ffmpeg_fixup(local_clip, tmp_path
 
     monkeypatch.setattr(yt_dlp, "YoutubeDL", LocalFixupExtractor)
     output_dir = tmp_path / "fixed download"
-    result = YtDlpBackend().download(DownloadRequest(url, output_dir, MediaType.VIDEO))
+    result = YtDlpBackend(url_policy=local_fixture_policy).download(DownloadRequest(url, output_dir, MediaType.VIDEO))
     assert result.success and result.output_validated, result.error_detail
     assert list(output_dir.iterdir()) == [result.output_path]
     assert result.output_path.read_bytes() != before
@@ -143,7 +157,7 @@ def test_real_embedded_engine_accepts_in_place_ffmpeg_fixup(local_clip, tmp_path
 def test_engine_declines_output_paths_that_upstream_would_expand(tmp_path, monkeypatch):
     monkeypatch.setenv("PHASE01_OUTPUT_TEST", "unintended")
     output_dir = tmp_path / "$PHASE01_OUTPUT_TEST"
-    request = DownloadRequest("https://example.invalid", output_dir, MediaType.VIDEO)
+    request = DownloadRequest("https://www.youtube.com/watch?v=abC123Def45", output_dir, MediaType.VIDEO)
     monkeypatch.setattr(yt_dlp, "YoutubeDL", lambda *a, **kw: pytest.fail("engine would write outside attempt"))
     result = YtDlpBackend().download(request)
     assert not result.success and result.error_code == ErrorCode.INVALID_OUTPUT.value

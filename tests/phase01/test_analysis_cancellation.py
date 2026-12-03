@@ -11,18 +11,25 @@ from youtube_downloader.services.thumbnail import fetch_thumbnail
 import youtube_downloader.services.thumbnail as thumbnail_module
 
 
+VIDEO = "https://www.youtube.com/watch?v=abcdefghijkl"[:-1]
+
+
+def dependencies(deno_path=lambda: None):
+    return SimpleNamespace(deno_path=deno_path, ffmpeg_path=lambda: None, ffprobe_path=lambda: None)
+
+
 def test_cancel_before_analysis_does_not_discover_or_extract():
     def forbidden():
         raise AssertionError("pre-cancelled analysis performed discovery")
     token = CancellationToken()
     token.cancel()
-    analyzer = MediaAnalyzer(SimpleNamespace(deno_path=forbidden))
+    analyzer = MediaAnalyzer(dependencies(forbidden))
     with pytest.raises(OperationCancelled):
-        analyzer.analyze("https://example.invalid/media", token=token)
+        analyzer.analyze(VIDEO, token=token)
 
 
 def test_analyzer_captures_redacted_diagnostics_without_console(capsys):
-    analyzer = MediaAnalyzer(SimpleNamespace(deno_path=lambda: None))
+    analyzer = MediaAnalyzer(dependencies())
     logger = analyzer._base_options()["logger"]
     logger.error("https://example.invalid/media?token=secret Authorization: bearer private")
     assert "secret" not in str(logger.messages)
@@ -51,9 +58,9 @@ def test_cancel_during_uninterruptible_extraction_rejects_metadata(monkeypatch, 
             return {"id": "synthetic", "title": "Synthetic", "formats": []}
 
     monkeypatch.setattr(analyzer_module.yt_dlp, "YoutubeDL", Extractor)
-    analyzer = MediaAnalyzer(SimpleNamespace(deno_path=lambda: None))
+    analyzer = MediaAnalyzer(dependencies())
     with pytest.raises(OperationCancelled):
-        analyzer.analyze("https://example.invalid/media", token=token)
+        analyzer.analyze(VIDEO, token=token)
 
 
 def test_cancel_before_thumbnail_does_not_start_network(monkeypatch):

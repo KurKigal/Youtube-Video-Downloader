@@ -4,8 +4,10 @@ from dataclasses import dataclass
 import json
 import math
 from pathlib import Path
+import re
 
-from youtube_downloader.core.models import AudioFormat, DownloadRequest, MediaType, VideoProfile
+from youtube_downloader.core.formats import requested_quality
+from youtube_downloader.core.models import AudioFormat, DownloadRequest, MediaType, QualityIntent, QualityOption, VideoProfile
 from youtube_downloader.core.errors import InvalidOutputError
 from youtube_downloader.core.operation import CancellationToken
 from .processes import run_owned
@@ -24,6 +26,9 @@ class ProbeResult:
     audio_channels: int | None = None
     video_attached_pic: bool = False
     container_brand: str = ""
+    dynamic_range: str | None = None
+    pixel_format: str | None = None
+    bit_depth: int | None = None
 
     @property
     def containers(self) -> set[str]:
@@ -58,9 +63,26 @@ class ProbeResult:
         if self.duration is not None and self.duration <= 0:
             raise InvalidOutputError("FFprobe: media duration is invalid")
 
+    def exact_quality_mismatch(self, intent: QualityOption) -> str | None:
+        if self.height != intent.height:
+            return "output does not match the required exact resolution"
+        if (intent.fps is not None and self.fps is not None and self.fps > 0
+                and not math.isclose(intent.fps, self.fps, rel_tol=0.005, abs_tol=0.12)):
+            return "output frame rate contradicts the exact request"
+        if _contradictory_transfer(intent.hdr, self.dynamic_range):
+            return "output dynamic range contradicts the exact request"
+        return None
+
     def validate_request(self, request: DownloadRequest, *, require_audio: bool = False) -> None:
         if request.media_type is MediaType.VIDEO:
             self.require_video(require_audio=require_audio)
+            intent = requested_quality(request)
+            if intent.intent is not QualityIntent.BEST and self.height > intent.height:
+                raise InvalidOutputError("FFprobe: output exceeds the requested resolution ceiling")
+            if intent.intent is QualityIntent.EXACT and not request.allow_quality_fallback:
+                mismatch = self.exact_quality_mismatch(intent)
+                if mismatch:
+                    raise InvalidOutputError(f"FFprobe: {mismatch}")
             if request.video_profile is VideoProfile.COMPATIBLE_MP4 and not self.is_universal_mp4:
                 raise InvalidOutputError("FFprobe: compatible MP4 requires H.264 and optional AAC")
             return
@@ -121,6 +143,39 @@ def _duration(value) -> float | None:
         return None
 
 
+def _color_range(transfer) -> str | None:
+    if not isinstance(transfer, str):
+        return None
+    if transfer == "smpte2084":
+        return "PQ"
+    if transfer == "arib-std-b67":
+        return "HLG"
+    if transfer in {"bt709", "gamma22", "gamma28", "smpte170m", "smpte240m", "iec61966-2-1", "bt2020-10", "bt2020-12"}:
+        return "SDR"
+    return None
+
+
+def _contradictory_transfer(requested: str | None, actual: str | None) -> bool:
+    # PQ proves a transfer family, not HDR10-specific or Dolby Vision metadata.
+    expected = {
+        "SDR": {"SDR"}, "HLG": {"HLG"}, "PQ": {"PQ"},
+        "HDR10": {"PQ"}, "HDR10+": {"PQ"}, "HDR": {"PQ", "HLG"},
+    }.get(requested)
+    return expected is not None and actual in {"SDR", "PQ", "HLG"} and actual not in expected
+
+
+def _bit_depth(video: dict) -> int | None:
+    declared = _positive_int(video.get("bits_per_raw_sample"))
+    if declared is not None:
+        return declared
+    pixel_format = video.get("pix_fmt")
+    if isinstance(pixel_format, str):
+        match = re.search(r"p(9|10|12|14|16)(?:le|be)$", pixel_format)
+        if match:
+            return int(match[1])
+    return None
+
+
 class MediaProbeService:
     def __init__(self, ffprobe_path: str | None):
         self.ffprobe_path = ffprobe_path
@@ -135,7 +190,9 @@ class MediaProbeService:
             raise RuntimeError("FFprobe bulunamadı")
         completed = run_owned([
             self.ffprobe_path, "-v", "error", "-show_entries",
-            "format=format_name,duration:format_tags=major_brand:stream=codec_type,codec_name,width,height,avg_frame_rate,sample_rate,channels,duration:stream_disposition=attached_pic",
+            "format=format_name,duration:format_tags=major_brand:"
+            "stream=codec_type,codec_name,width,height,avg_frame_rate,sample_rate,channels,duration,"
+            "color_transfer,pix_fmt,bits_per_raw_sample:stream_disposition=attached_pic",
             "-of", "json", str(path),
         ], token, timeout=30)
         if completed.returncode != 0:
@@ -167,4 +224,7 @@ class MediaProbeService:
             audio_sample_rate=_positive_int(audio.get("sample_rate")),
             audio_channels=_positive_int(audio.get("channels")),
             container_brand=str(tags.get("major_brand") or ""),
+            dynamic_range=_color_range(video.get("color_transfer")),
+            pixel_format=video.get("pix_fmt") if isinstance(video.get("pix_fmt"), str) else None,
+            bit_depth=_bit_depth(video),
         )

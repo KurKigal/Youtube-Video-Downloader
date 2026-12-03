@@ -14,6 +14,13 @@ for the implemented worker/thread/repair diagrams and limits, and
 validation/finalization. No queue, database, engine migration or UI redesign was
 introduced. Source line numbers below intentionally still refer to the baseline.
 
+**Phase 02 addendum:** the embedded engine now uses shared URL and authentication
+policy, bounded playlist sampling and per-item format selection. The download
+worker tracks typed transfer and processing stages and supports ordered item
+retry. Verified session-only transfer checkpoints and capacity checks run within
+Phase 01's artifact boundaries. See [DOWNLOAD_ENGINE_POLICY.md](DOWNLOAD_ENGINE_POLICY.md)
+and the [Phase 02 implementation report](../reports/PHASE_02_IMPLEMENTATION_REPORT.md).
+
 ## Components and dependency direction
 
 `main.py:1-5` and the console entry in `pyproject.toml:19-20` both call

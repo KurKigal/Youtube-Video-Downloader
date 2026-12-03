@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
+from dataclasses import replace
+from functools import partial
 import os
 from pathlib import Path
 import threading
@@ -9,21 +12,31 @@ import yt_dlp
 from yt_dlp.postprocessor.common import PostProcessor
 from yt_dlp.utils import expand_path, sanitize_path
 
-from youtube_downloader.core.errors import InvalidOutputError, LocalDiagnostics, classify_error, redact_technical_detail
-from youtube_downloader.core.formats import build_format_selector, build_postprocessors
-from youtube_downloader.core.humanize import format_eta, format_speed
-from youtube_downloader.core.models import DownloadProgress, DownloadRequest, DownloadResult, MediaType, VideoProfile
+from youtube_downloader.core.errors import (
+    InvalidMediaURL, InvalidOutputError, LocalDiagnostics, classify_error, redact_technical_detail,
+)
+from youtube_downloader.core.formats import build_format_selector, build_postprocessors, codec_family
+from youtube_downloader.core.models import (
+    AudioAvailability, AudioFormat, DownloadProgress, DownloadRequest, DownloadResult, FormatDecision,
+    MediaType, ProgressStage, QualityIntent, QualityOption, QualityReport, VideoProfile,
+)
 from youtube_downloader.core.operation import CancellationToken, OperationCancelled
+from youtube_downloader.core.progress import ProgressReporter
+from youtube_downloader.core.urls import MediaURL, URLIntent, normalize_youtube_url
 from .artifacts import AttemptArtifacts
-from .compatibility import CompatibilityService
+from .capacity import CapacityGuard
+from .compatibility import CompatibilityService, ConversionPlan
 from .dependencies import DependencyService
+from .engine_config import EngineConfig, EngineRuntime, discover_runtime, shared_options
+from .media_probe import ProbeResult
+from .recovery import PartialCheckpoint, ResumeRejected, TransferRecovery
 
 
 # Retain the import name used by existing clients; cancellation has one shared type.
 DownloadCancelled = OperationCancelled
 
 
-class _FinalArtifactPP(PostProcessor):
+class _CallbackPP(PostProcessor):
     def __init__(self, record):
         super().__init__()
         self.record = record
@@ -34,11 +47,14 @@ class _FinalArtifactPP(PostProcessor):
 
 
 class YtDlpBackend:
-    def __init__(self, dependencies: DependencyService | None = None):
+    def __init__(self, dependencies: DependencyService | None = None, *,
+                 url_policy: Callable[[str], MediaURL] = normalize_youtube_url):
         self.dependencies = dependencies or DependencyService()
+        self._url_policy = url_policy
         self._cancel = CancellationToken()
         self._lock = threading.Lock()
         self._running = False
+        self._checkpoints: dict[str, PartialCheckpoint | None] = {}
         # Discovery belongs to the guarded execution boundary, not construction.
         self.compatibility = CompatibilityService(None, None)
 
@@ -57,15 +73,21 @@ class YtDlpBackend:
     def cancelled(self) -> bool:
         return self._cancel.cancelled
 
-    def refresh_runtime_dependencies(self) -> None:
-        self.compatibility = CompatibilityService(self.dependencies.ffmpeg_path(), self.dependencies.ffprobe_path())
+    def refresh_runtime_dependencies(self) -> EngineRuntime:
+        runtime = discover_runtime(self.dependencies)
+        self.compatibility = CompatibilityService(runtime.ffmpeg, runtime.ffprobe)
+        return runtime
 
     def download(self, request: DownloadRequest,
                  on_progress: Callable[[DownloadProgress], None] | None = None,
                  *, token: CancellationToken | None = None) -> DownloadResult:
         title = "Video"
         artifacts: AttemptArtifacts | None = None
+        recovery: TransferRecovery | None = None
         acquired = False
+        recovery_key = request.recovery_key
+        previous: PartialCheckpoint | None = None
+        retrying = False
         diagnostics = LocalDiagnostics()
         token = token or self._cancel
         try:
@@ -73,11 +95,19 @@ class YtDlpBackend:
                 if self._running:
                     raise RuntimeError("A download is already active")
                 self._running, self._cancel, acquired = True, token, True
+                if recovery_key is not None:
+                    retrying = recovery_key in self._checkpoints
+                    previous = self._checkpoints.pop(recovery_key, None)
             token.check()
-            self.refresh_runtime_dependencies()
+            media = self._url_policy(request.url)
+            if media.intent is not URLIntent.VIDEO:
+                raise InvalidMediaURL("Download requests require a single video")
+            config = EngineConfig(request.browser_cookies)
+            runtime = self.refresh_runtime_dependencies()
             token.check()
-            artifacts = AttemptArtifacts(request.output_dir)
             final_records: list[tuple[Path, dict]] = []
+            intermediates: set[Path] = set()
+            selection: FormatDecision | None = None
 
             def emit(progress):
                 token.check()
@@ -85,31 +115,42 @@ class YtDlpBackend:
                     on_progress(progress)
                 token.check()
 
+            reporter = ProgressReporter(emit)
+
+            def selected(decision: FormatDecision) -> None:
+                nonlocal selection
+                selection = decision
+                reporter.set_streams(decision.format_ids)
+
             def remember_intermediate(value):
                 if value:
                     path = Path(value)
                     if path.exists():
-                        artifacts.record_created(path)
+                        intermediates.add(artifacts.record_created(path))
 
             def progress_hook(data):
                 token.check()
-                filename = data.get("filename") or ""
-                status = data.get("status") or ""
-                if status == "downloading":
-                    total = data.get("total_bytes") or data.get("total_bytes_estimate") or 0
-                    downloaded = data.get("downloaded_bytes") or 0
-                    percent = downloaded / total * 100.0 if total else 0.0
-                    emit(DownloadProgress("İndiriliyor", max(0., min(percent, 100.)),
-                                          format_speed(data.get("speed")), format_eta(data.get("eta")), filename))
-                elif status == "finished":
-                    remember_intermediate(filename)
-                    emit(DownloadProgress("Birleştiriliyor / dönüştürülüyor", 100., filename=filename))
+                if recovery is not None and isinstance(data, dict):
+                    recovery.observe(data)
+                if isinstance(data, Mapping) and data.get("status") == "finished":
+                    filename = data.get("filename")
+                    if isinstance(filename, str):
+                        remember_intermediate(filename)
+                reporter.transfer(data)
 
             def postprocessor_hook(data):
                 token.check()
-                info = data.get("info_dict") or {}
-                if data.get("status") == "started":
-                    emit(DownloadProgress("Son işlem uygulanıyor", 100., filename=str(info.get("filepath") or "")))
+                reporter.postprocessing(data)
+                if not isinstance(data, Mapping) or data.get("status") != "started":
+                    return
+                processor = str(data.get("postprocessor", "")).lower()
+                if any(kind in processor for kind in ("merger", "extractaudio", "convert", "fixup", "remux")):
+                    metadata = data.get("info_dict")
+                    metadata = metadata if isinstance(metadata, dict) else {}
+                    path = metadata.get("filepath")
+                    if isinstance(path, str):
+                        remember_intermediate(path)
+                    capacity.before_processing(metadata, source_paths=intermediates)
 
             def record_final(info):
                 token.check()
@@ -119,12 +160,32 @@ class YtDlpBackend:
                 path = artifacts.file(Path(value), after_move=True)
                 final_records.append((path, dict(info)))
 
-            opts = self._build_options(request, progress_hook, postprocessor_hook, output_dir=artifacts.directory)
-            opts["logger"] = diagnostics
-            token.check()
-            with yt_dlp.YoutubeDL(opts) as ydl:
-                ydl.add_post_processor(_FinalArtifactPP(record_final), when="after_move")
-                info = ydl.extract_info(request.url, download=True)
+            for restart in (False, True):
+                artifacts = AttemptArtifacts(request.output_dir)
+                capacity = CapacityGuard(artifacts, request)
+                final_records.clear()
+                intermediates.clear()
+                selection = None
+                recovery = TransferRecovery(artifacts, request, media.url, token, previous,
+                                            restarting=retrying or restart) if recovery_key is not None else None
+                reporter.stage(ProgressStage.PREPARING)
+                opts = self._build_options(request, progress_hook, postprocessor_hook,
+                                           output_dir=artifacts.directory, config=config,
+                                           runtime=runtime, diagnostics=diagnostics, on_selected=selected)
+                token.check()
+                try:
+                    info = self._extract(media.url, opts, record_final, capacity, recovery)
+                    break
+                except ResumeRejected as exc:
+                    if restart:
+                        raise
+                    diagnostics.warning(f"Verified resume rejected. Restarting in fresh staging. {exc}")
+                    if recovery is not None:
+                        recovery.discard_unmodified_seed()
+                    previous = None
+                    token.check()
+            if recovery is not None and recovery.restart_reason is not None:
+                diagnostics.warning(f"Using fresh staging. {recovery.restart_reason}")
             token.check()
             if not info or len(final_records) != 1:
                 raise InvalidOutputError("Exactly one authoritative completed media artifact is required")
@@ -135,21 +196,39 @@ class YtDlpBackend:
                 if isinstance(item, dict):
                     remember_intermediate(item.get("filepath"))
             source = artifacts.file(source)
-            require_audio = self._requires_audio(final_info)
+            require_audio = self._requires_audio(final_info) or bool(selection and (
+                selection.audio_codec or (selection.source and selection.source.audio in {
+                    AudioAvailability.EMBEDDED, AudioAvailability.SEPARATE,
+                })
+            ))
             output_name = source.name
+            conversion: ConversionPlan | None = None
+            reporter.stage(ProgressStage.VALIDATING, filename=str(source))
             if request.media_type is MediaType.VIDEO and request.video_profile is VideoProfile.COMPATIBLE_MP4:
-                emit(DownloadProgress("Codec uyumluluğu doğrulanıyor", 100., filename=str(source)))
-                prepared, probe, converted = self.compatibility.prepare_universal_mp4(source, artifacts, token=token)
+                def before_conversion(plan, _probe):
+                    nonlocal conversion
+                    conversion = plan
+                    reporter.stage(ProgressStage.CONVERTING, filename=str(source))
+                    capacity.before_conversion(source)
+
+                prepared, probe, converted = self.compatibility.prepare_universal_mp4(
+                    source, artifacts, token=token, before_processing=before_conversion,
+                    on_progress=reporter.conversion,
+                )
                 output_name = source.with_suffix(".mp4").name
                 if converted:
                     source = prepared
+                    reporter.stage(ProgressStage.VALIDATING, filename=str(source))
             else:
                 probe = self.compatibility.probe_service.probe(source, token=token)
             probe.validate_request(request, require_audio=require_audio)
             self._validate_extension(source, request)
             source = artifacts.file(source)
+            quality_report = self._quality_report(request, selection, probe, source, conversion)
             # This is the cancellation/completion decision boundary. A later cancel
             # stops subsequent playlist items and cannot undo this validated commit.
+            reporter.stage(ProgressStage.FINALIZING, filename=output_name)
+            capacity.before_publication()
             with token.finalize():
                 output = artifacts.publish(source, name=output_name)
             warnings = list(diagnostics.messages)
@@ -159,33 +238,96 @@ class YtDlpBackend:
                 warnings.append(f"Validated output was finalized; private recovery staging retained: {redact_technical_detail(cleanup_error)}")
             if on_progress:
                 try:
-                    on_progress(DownloadProgress("Tamamlandı", 100., filename=str(output)))
+                    on_progress(DownloadProgress("Tamamlandı", 100., filename=str(output), stage=ProgressStage.COMPLETED))
                 except Exception as callback_error:
                     warnings.append(f"Final progress notification failed: {redact_technical_detail(callback_error)}")
             return DownloadResult(True, title, output_path=output, output_validated=True,
-                                  error_detail="\n".join(warnings) or None)
+                                  error_detail="\n".join(warnings) or None,
+                                  quality_report=quality_report,
+                                  transfer_mode=recovery.mode if recovery else "fresh")
         except Exception as exc:
             # Preserve actual failures (including commit errors) even if cancellation
             # arrives later; only OperationCancelled means a cancelled task.
             classified = classify_error(exc)
             detail = classified.technical_message
+            if acquired and recovery_key is not None:
+                self._checkpoints[recovery_key] = recovery.checkpoint() if recovery is not None else previous
+                if len(self._checkpoints) > 128:
+                    self._checkpoints.pop(next(iter(self._checkpoints)))
             if artifacts is not None:
                 detail += f"\nPrivate partial artifacts retained for recovery: {artifacts.directory}"
             if diagnostics.messages:
                 detail += "\n" + "\n".join(diagnostics.messages)
+            if acquired and on_progress:
+                stage = ProgressStage.CANCELLED if isinstance(exc, OperationCancelled) else ProgressStage.FAILED
+                try:
+                    on_progress(DownloadProgress(classified.user_message, stage=stage))
+                except Exception as callback_error:
+                    detail += f"\nTerminal progress notification failed: {redact_technical_detail(callback_error)}"
             return DownloadResult(False, title, error_code=classified.code.value,
                                   error_message=classified.user_message,
-                                  error_detail=redact_technical_detail(detail))
+                                  error_detail=redact_technical_detail(detail),
+                                  transfer_mode=recovery.mode if recovery else None)
         finally:
             if acquired:
                 with self._lock:
                     self._running = False
 
     @staticmethod
+    def _extract(url: str, opts: dict, record_final, capacity: CapacityGuard, recovery: TransferRecovery | None):
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            ydl.add_post_processor(_CallbackPP(record_final), when="after_move")
+
+            def before_download(info):
+                if recovery is not None:
+                    recovery.prepare(info, ydl.prepare_filename(info, "temp"))
+                capacity.before_transfer(info, reusable_bytes=recovery.reused_bytes if recovery else 0)
+
+            ydl.add_post_processor(_CallbackPP(before_download), when="before_dl")
+            if recovery is None:
+                return ydl.extract_info(url, download=True)
+            original = ydl.urlopen
+            ydl.urlopen = partial(recovery.open_url, original)
+            try:
+                return ydl.extract_info(url, download=True)
+            finally:
+                ydl.urlopen = original
+
+    @staticmethod
     def _requires_audio(info: dict) -> bool:
         selected = info.get("requested_formats") or [info]
         return any(isinstance(item, dict) and item.get("acodec") not in {None, "none", "unknown"}
                    for item in selected)
+
+    @staticmethod
+    def _quality_report(request: DownloadRequest, selection: FormatDecision | None,
+                        probe: ProbeResult, output: Path, conversion: ConversionPlan | None) -> QualityReport | None:
+        if selection is None:
+            return None
+        output_video, output_audio = codec_family(probe.video_codec), codec_family(probe.audio_codec)
+        actual = None
+        if output_video:
+            actual = QualityOption(
+                height=probe.height, fps=probe.fps, hdr=probe.dynamic_range,
+                codec=output_video, container=output.suffix.lstrip(".").lower(),
+                audio=AudioAvailability.EMBEDDED if output_audio else AudioAvailability.UNAVAILABLE,
+            )
+            if (selection.requested.intent is QualityIntent.EXACT and request.allow_quality_fallback
+                    and not selection.fallback_reason and probe.exact_quality_mismatch(selection.requested)):
+                selection = replace(selection, fallback_reason=
+                                    "Doğrulanan çıktı, kesin kalite seçiminin ölçülen özelliklerinden farklı.")
+        processing = "merged" if selection.merged else "preserved"
+        if conversion is not None:
+            processing = "remuxed" if conversion.remux_only else "transcoded"
+        elif request.media_type is MediaType.AUDIO and request.audio_format is not AudioFormat.BEST:
+            if ((actual and selection.video_codec and selection.video_codec != output_video)
+                    or (selection.audio_codec and selection.audio_codec != output_audio)):
+                processing = "transcoded"
+            elif selection.video_codec:
+                processing = "remuxed"
+            elif not selection.audio_codec:
+                processing = "audio_extracted"
+        return QualityReport(selection, actual, output_audio, processing)
 
     @staticmethod
     def _validate_extension(path: Path, request: DownloadRequest) -> None:
@@ -196,7 +338,9 @@ class YtDlpBackend:
             raise InvalidOutputError("Final output extension does not match the audio request")
 
     def _build_options(self, request: DownloadRequest, progress_hook, postprocessor_hook,
-                       *, output_dir: Path | None = None) -> dict:
+                       *, output_dir: Path | None = None, config: EngineConfig | None = None,
+                       runtime: EngineRuntime | None = None, diagnostics: LocalDiagnostics | None = None,
+                       on_selected: Callable[[FormatDecision], None] | None = None) -> dict:
         output_dir = output_dir or request.output_dir
         # Directories are data, never part of the name template. yt-dlp also
         # expands environment variables in its paths option. Refuse destinations
@@ -204,27 +348,18 @@ class YtDlpBackend:
         output_directory = str(output_dir)
         if Path(sanitize_path(expand_path(output_directory), force=os.name == "nt")) != output_dir:
             raise InvalidOutputError("Downloader cannot represent the selected output path literally")
-        opts = {
-            "format": build_format_selector(request),
+        opts = shared_options(config or EngineConfig(request.browser_cookies),
+                              runtime or discover_runtime(self.dependencies), diagnostics=diagnostics)
+        opts.update({
+            "format": build_format_selector(request, on_selected=on_selected),
             "outtmpl": {"default": "%(title).160B [%(id)s].%(ext)s"},
             "paths": {"home": output_directory, "temp": output_directory},
             "progress_hooks": [progress_hook], "postprocessor_hooks": [postprocessor_hook],
-            "noplaylist": True, "quiet": True, "no_warnings": False,
-            "overwrites": False, "continuedl": True, "retries": 5, "fragment_retries": 10,
-            "extractor_retries": 3, "file_access_retries": 3, "socket_timeout": 20,
+            "noplaylist": True,
+            "overwrites": False, "continuedl": True, "file_access_retries": 3,
             "concurrent_fragment_downloads": 4, "windowsfilenames": os.name == "nt",
-        }
-        deno = self.dependencies.deno_path()
-        if deno:
-            opts["js_runtimes"] = {"deno": {"path": deno}}
-        ffmpeg = self.dependencies.ffmpeg_path()
-        if ffmpeg:
-            opts["ffmpeg_location"] = str(Path(ffmpeg).parent)
-        if request.browser_cookies:
-            opts["cookiesfrombrowser"] = (request.browser_cookies, None, None, None)
+        })
         postprocessors = build_postprocessors(request)
         if postprocessors:
             opts["postprocessors"] = postprocessors
-        if request.media_type is MediaType.VIDEO and request.video_profile is VideoProfile.COMPATIBLE_MP4:
-            opts["merge_output_format"] = "mp4"
         return opts

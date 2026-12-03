@@ -1,130 +1,215 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 import yt_dlp
 
-from youtube_downloader.core.formats import quality_options_from_formats
-from youtube_downloader.core.errors import LocalDiagnostics
-from youtube_downloader.core.models import AnalysisResult, MediaEntry
-from youtube_downloader.core.operation import CancellationToken
+from youtube_downloader.core.errors import ErrorCode, InvalidMediaURL, classify_error
+from youtube_downloader.core.formats import quality_options_from_formats, sorted_quality_options
+from youtube_downloader.core.models import AnalysisResult, CapabilityEvidence, EntryAvailability, MediaEntry, QualityIntent
+from youtube_downloader.core.operation import CancellationToken, OperationCancelled
+from youtube_downloader.core.urls import MediaURL, URLIntent, normalize_youtube_url
 from youtube_downloader.services.dependencies import DependencyService
+from youtube_downloader.services.engine_config import EngineConfig, EngineRuntime, discover_runtime, shared_options
+
+
+PLAYLIST_SAMPLE_BUDGET = 6
+
+
+def _availability(info: dict) -> EntryAvailability:
+    title = str(info.get("title") or "").strip().casefold()
+    raw = info.get("availability")
+    status = raw if isinstance(raw, str) else None
+    if title == "[deleted video]" or status == "deleted":
+        return EntryAvailability.DELETED
+    if title == "[private video]" or status == "private":
+        return EntryAvailability.PRIVATE
+    if title == "[unavailable video]" or status in {"unavailable", "not_available"}:
+        return EntryAvailability.UNAVAILABLE
+    if status in {"needs_auth", "subscriber_only", "premium_only", "needs_premium"}:
+        return EntryAvailability.RESTRICTED
+    if status in {"public", "unlisted"}:
+        return EntryAvailability.AVAILABLE
+    return EntryAvailability.UNKNOWN
+
+
+def _sampling_targets(entries: list[MediaEntry]) -> list[MediaEntry]:
+    unique: dict[str, MediaEntry] = {}
+    for entry in entries:
+        if entry.can_attempt:
+            unique.setdefault(entry.id or entry.url, entry)
+    candidates = list(unique.values())
+    if len(candidates) <= PLAYLIST_SAMPLE_BUDGET:
+        return candidates
+    return [candidates[index * (len(candidates) - 1) // (PLAYLIST_SAMPLE_BUDGET - 1)]
+            for index in range(PLAYLIST_SAMPLE_BUDGET)]
 
 
 class MediaAnalyzer:
-    def __init__(self, dependencies: DependencyService | None = None):
+    def __init__(self, dependencies: DependencyService | None = None, *, url_policy=normalize_youtube_url):
         self.dependencies = dependencies or DependencyService()
+        self._url_policy = url_policy
 
-    def analyze(self, url: str, *, token: CancellationToken | None = None) -> AnalysisResult:
-        cancellation = token or CancellationToken()
-        cancellation.check()
-        base_opts = self._base_options()
-        base_opts.update({
-            "quiet": True,
-            "no_warnings": False,
-            "skip_download": True,
-            "extract_flat": "in_playlist",
-            "ignoreerrors": False,
-        })
+    def analyze(self, url: str, *, config: EngineConfig | None = None,
+                token: CancellationToken | None = None) -> AnalysisResult:
+        token = token or CancellationToken()
+        token.check()
+        media = self._url_policy(url)
+        config = config if config is not None else EngineConfig()
+        runtime = discover_runtime(self.dependencies)
+        if media.intent is URLIntent.VIDEO:
+            return self._analyze_video(media, config, runtime, token)
+        return self._analyze_playlist(media, config, runtime, token)
 
-        cancellation.check()
+    def analyze_single(self, url: str, *, config: EngineConfig | None = None,
+                       token: CancellationToken | None = None,
+                       runtime: EngineRuntime | None = None) -> AnalysisResult:
+        token = token or CancellationToken()
+        token.check()
+        media = self._url_policy(url)
+        if media.intent is not URLIntent.VIDEO:
+            raise InvalidMediaURL("A single video URL is required")
+        return self._analyze_video(media, config if config is not None else EngineConfig(),
+                                   runtime if runtime is not None else discover_runtime(self.dependencies), token)
+
+    def _base_options(self, config: EngineConfig | None = None, runtime: EngineRuntime | None = None) -> dict:
+        return shared_options(config if config is not None else EngineConfig(),
+                              runtime if runtime is not None else discover_runtime(self.dependencies))
+
+    def _extract(self, media: MediaURL, config: EngineConfig, runtime: EngineRuntime,
+                 token: CancellationToken) -> dict:
+        playlist = media.intent is URLIntent.PLAYLIST
+        options = self._base_options(config, runtime)
+        options.update({"skip_download": True, "noplaylist": not playlist, "ignoreerrors": playlist})
+        if playlist:
+            options["extract_flat"] = "in_playlist"
+        token.check()
         try:
-            with yt_dlp.YoutubeDL(base_opts) as ydl:
-                info = ydl.extract_info(url, download=False)
+            with yt_dlp.YoutubeDL(options) as ydl:
+                info = ydl.extract_info(media.url, download=False)
         except Exception:
-            cancellation.check()
+            token.check()
             raise
-        cancellation.check()
-
-        if not info:
+        token.check()
+        if not isinstance(info, dict) or not info:
             raise RuntimeError("Video bilgisi alınamadı.")
+        return info
 
+    def _analyze_video(self, media: MediaURL, config: EngineConfig, runtime: EngineRuntime,
+                       token: CancellationToken) -> AnalysisResult:
+        info = self._extract(media, config, runtime, token)
         if info.get("entries") is not None:
-            entries = [self._entry_from_info(item) for item in info.get("entries") or [] if item]
-            if not entries:
-                raise RuntimeError("Playlist boş veya erişilebilir video bulunamadı.")
+            raise InvalidMediaURL("The engine returned a playlist for a single-video request")
+        entry = self._entry_from_info(info, 1, media.video_id or "video", config,
+                                      source_url=media.url, verified=True)
+        if (entry.availability is EntryAvailability.UNKNOWN
+                and entry.capability_status is CapabilityEvidence.VERIFIED):
+            entry.availability = EntryAvailability.AVAILABLE
+        token.check()
+        return AnalysisResult(media.url, entry.title, False, [entry],
+                              sorted_quality_options(entry.qualities), thumbnail=entry.thumbnail,
+                              uploader=entry.uploader, duration=entry.duration, config=config)
 
-            # Fetch the first accessible entry fully to provide real quality choices.
-            cancellation.check()
-            detailed = (self.analyze_single(entries[0].url, token=cancellation)
-                        if token is not None else self.analyze_single(entries[0].url))
-            cancellation.check()
-            return AnalysisResult(
-                source_url=url,
-                title=info.get("title") or "Playlist",
-                is_playlist=True,
-                entries=entries,
-                qualities=detailed.qualities,
-                thumbnail=info.get("thumbnail") or detailed.thumbnail,
-                uploader=info.get("uploader") or info.get("channel") or detailed.uploader,
-                duration=None,
-                warnings=[
-                    "Playlist kalitesi her video için indirme anında yeniden çözülür; listedeki videolar farklı maksimum kaliteye sahip olabilir."
-                ],
-            )
-
-        return self._analysis_from_single(url, info)
-
-    def analyze_single(self, url: str, *, token: CancellationToken | None = None) -> AnalysisResult:
-        cancellation = token or CancellationToken()
-        cancellation.check()
-        opts = self._base_options()
-        opts.update({
-            "quiet": True,
-            "no_warnings": False,
-            "skip_download": True,
-            "noplaylist": True,
-            "ignoreerrors": False,
-        })
-        cancellation.check()
+    def _analyze_playlist(self, media: MediaURL, config: EngineConfig, runtime: EngineRuntime,
+                          token: CancellationToken) -> AnalysisResult:
+        info = self._extract(media, config, runtime, token)
+        if info.get("entries") is None:
+            raise InvalidMediaURL("The engine did not return an explicit playlist")
+        entries = []
+        warnings = []
         try:
-            with yt_dlp.YoutubeDL(opts) as ydl:
-                info = ydl.extract_info(url, download=False)
-        except Exception:
-            cancellation.check()
+            for position, value in enumerate(info["entries"], 1):
+                token.check()
+                entries.append(self._entry_from_info(value, position, media.playlist_id or "playlist", config))
+        except OperationCancelled:
             raise
-        cancellation.check()
-        if not info:
-            raise RuntimeError("Video bilgisi alınamadı.")
-        return self._analysis_from_single(url, info)
+        except Exception:
+            token.check()
+            if not entries:
+                raise
+            warnings.append("Oynatma listesinin tamamı alınamadı. Gösterilen öğeler kısmi listedir.")
 
-    def _analysis_from_single(self, url: str, info: dict) -> AnalysisResult:
-        entry = self._entry_from_info(info)
+        thumbnail = info.get("thumbnail")
+        uploader = info.get("uploader") or info.get("channel") or ""
+        targets = _sampling_targets(entries)
+        for entry in targets:
+            token.check()
+            try:
+                detail = self.analyze_single(entry.url, config=config, token=token, runtime=runtime)
+            except OperationCancelled:
+                raise
+            except Exception as exc:
+                token.check()
+                status = {
+                    ErrorCode.PRIVATE: EntryAvailability.PRIVATE,
+                    ErrorCode.VIDEO_UNAVAILABLE: EntryAvailability.UNAVAILABLE,
+                    ErrorCode.GEO_RESTRICTED: EntryAvailability.RESTRICTED,
+                    ErrorCode.AGE_RESTRICTED: EntryAvailability.RESTRICTED,
+                    ErrorCode.LOGIN_REQUIRED: EntryAvailability.RESTRICTED,
+                }.get(classify_error(exc).code)
+                if status is not None:
+                    entry.availability = status
+                continue
+            verified = detail.entries[0]
+            if entry.id and verified.id and entry.id != verified.id:
+                continue
+            if verified.availability in {EntryAvailability.DELETED, EntryAvailability.UNAVAILABLE}:
+                entry.availability = verified.availability
+                continue
+            if verified.availability is not EntryAvailability.UNKNOWN:
+                entry.availability = verified.availability
+            if verified.capability_status is CapabilityEvidence.VERIFIED:
+                entry.availability = EntryAvailability.AVAILABLE
+                entry.capability_status = verified.capability_status
+                entry.qualities = verified.qualities
+            thumbnail = thumbnail or verified.thumbnail
+            uploader = uploader or verified.uploader
+
+        token.check()
+        known_missing = sum(entry.availability in {EntryAvailability.UNAVAILABLE, EntryAvailability.PRIVATE,
+                                                   EntryAvailability.DELETED} for entry in entries)
+        unknown = sum(entry.availability is EntryAvailability.UNKNOWN for entry in entries)
+        verified_count = sum(entry.capability_status is CapabilityEvidence.VERIFIED for entry in entries)
+        warnings.append(
+            f"{len(entries)} öğe · {known_missing} erişilemeyen/özel · {unknown} erişimi bilinmeyen. "
+            f"{verified_count} öğenin formatı doğrulandı ({len(targets)} ayrıntı isteği). "
+            "Kalite seçenekleri gözlenen örneklerdir. Her öğenin formatı indirmede ayrı seçilir."
+        )
+        if not any(entry.can_attempt for entry in entries):
+            warnings.append("İndirmeye uygun bağlantısı olan öğe bulunamadı.")
         return AnalysisResult(
-            source_url=url,
-            title=entry.title,
-            is_playlist=False,
-            entries=[entry],
-            qualities=quality_options_from_formats(info.get("formats") or []),
-            thumbnail=entry.thumbnail,
-            uploader=entry.uploader,
-            duration=entry.duration,
+            media.url, info.get("title") or "Oynatma listesi", True, entries,
+            sorted_quality_options(replace(quality, sampled=True) for entry in entries if entry.can_attempt
+                                   for quality in entry.qualities),
+            thumbnail=thumbnail, uploader=uploader, warnings=warnings, config=config, sample_count=len(targets),
         )
 
-    def _base_options(self) -> dict:
-        opts: dict = {
-            "logger": LocalDiagnostics(),
-            "socket_timeout": 20,
-            "extractor_retries": 3,
-            "retries": 5,
-        }
-        deno = self.dependencies.deno_path()
-        if deno:
-            opts["js_runtimes"] = {"deno": {"path": deno}}
-        return opts
-
-    @staticmethod
-    def _entry_from_info(info: dict) -> MediaEntry:
+    def _entry_from_info(self, info, position: int, collection_key: str, config: EngineConfig,
+                         *, source_url: str | None = None, verified: bool = False) -> MediaEntry:
+        info = info if isinstance(info, dict) else {}
         video_id = str(info.get("id") or "")
-        webpage_url = info.get("webpage_url") or info.get("url")
-        if webpage_url and not str(webpage_url).startswith(("http://", "https://")) and video_id:
-            webpage_url = f"https://www.youtube.com/watch?v={video_id}"
+        raw_url = source_url or info.get("webpage_url") or info.get("url")
+        if video_id and (not isinstance(raw_url, str) or "://" not in raw_url):
+            raw_url = f"https://www.youtube.com/watch?v={video_id}"
+        url = ""
+        if isinstance(raw_url, str):
+            try:
+                parsed = self._url_policy(raw_url)
+                if parsed.intent is URLIntent.VIDEO:
+                    url = parsed.url
+                    video_id = video_id or parsed.video_id or ""
+            except InvalidMediaURL:
+                pass
+        formats = info.get("formats")
+        qualities = [quality for quality in quality_options_from_formats(formats if isinstance(formats, list) else [info])
+                     if quality.intent is not QualityIntent.BEST]
+        capability_status = CapabilityEvidence.UNKNOWN
+        if qualities:
+            capability_status = CapabilityEvidence.VERIFIED if verified else CapabilityEvidence.OBSERVED
         return MediaEntry(
-            id=video_id,
-            url=str(webpage_url or ""),
-            title=info.get("title") or "Video",
-            uploader=info.get("uploader") or info.get("channel") or "",
-            duration=info.get("duration"),
-            thumbnail=info.get("thumbnail"),
-            is_live=bool(info.get("is_live")),
-            availability=info.get("availability"),
-            raw=info,
+            id=video_id, url=url, title=info.get("title") or "Video",
+            uploader=info.get("uploader") or info.get("channel") or "", duration=info.get("duration"),
+            thumbnail=info.get("thumbnail"), is_live=bool(info.get("is_live")), availability=_availability(info),
+            position=position, item_key=f"{collection_key}:{position}", capability_status=capability_status,
+            qualities=qualities, private_access_requested=config.browser_cookies is not None,
         )

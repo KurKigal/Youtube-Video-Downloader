@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import errno
 from enum import Enum
 import re
 
@@ -8,6 +9,8 @@ from youtube_downloader.core.operation import OperationCancelled
 
 
 class ErrorCode(str, Enum):
+    INVALID_URL = "invalid_url"
+    INVALID_CONFIGURATION = "invalid_configuration"
     NETWORK = "network"
     LOGIN_REQUIRED = "login_required"
     AGE_RESTRICTED = "age_restricted"
@@ -27,6 +30,14 @@ class ErrorCode(str, Enum):
 
 class InvalidOutputError(RuntimeError):
     """Output identity or media validation could not be established."""
+
+
+class InvalidMediaURL(ValueError):
+    """The submitted media URL does not meet the application's input policy."""
+
+
+class InvalidEngineConfiguration(ValueError):
+    """The selected engine options are unsupported."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,14 +78,38 @@ class LocalDiagnostics:
     error = warning
 
 
+def is_disk_space_error(exc: BaseException | str) -> bool:
+    visited = set()
+    current = exc
+    disk_errnos = {errno.ENOSPC, getattr(errno, "EDQUOT", -1)}
+    while isinstance(current, BaseException) and id(current) not in visited:
+        visited.add(id(current))
+        if isinstance(current, OSError) and (
+            current.errno in disk_errnos or getattr(current, "winerror", None) in {39, 112}
+        ):
+            return True
+        current = current.__cause__ or current.__context__
+    text = str(exc).lower()
+    return any(part in text for part in (
+        "no space left on device", "disk full", "disk quota exceeded", "not enough space on the disk",
+        "[errno 28]", "[winerror 39]", "[winerror 112]",
+    ))
+
+
 def classify_error(exc: BaseException | str) -> ClassifiedError:
     raw = str(exc)
     text = raw.lower()
     detail = redact_technical_detail(raw)
+    if isinstance(exc, InvalidMediaURL):
+        return ClassifiedError(ErrorCode.INVALID_URL, "Geçerli bir YouTube video veya oynatma listesi bağlantısı girin.", detail)
+    if isinstance(exc, InvalidEngineConfiguration):
+        return ClassifiedError(ErrorCode.INVALID_CONFIGURATION, "Seçilen motor ayarları geçersiz.", detail)
     if isinstance(exc, OperationCancelled) or text.strip() in {
         "download cancelled by user", "download canceled by user", "interrupted by user",
     }:
         return ClassifiedError(ErrorCode.CANCELLED, "İndirme iptal edildi.", detail)
+    if is_disk_space_error(exc):
+        return ClassifiedError(ErrorCode.DISK_FULL, "Diskte yeterli boş alan yok.", detail)
     if isinstance(exc, InvalidOutputError):
         return ClassifiedError(ErrorCode.INVALID_OUTPUT, "Tamamlanan medya dosyası doğrulanamadı.", detail)
 
@@ -96,8 +131,6 @@ def classify_error(exc: BaseException | str) -> ClassifiedError:
          "Seçilen kalite bu video için kullanılamıyor."),
         (("http error 403", "403 forbidden", "status code: 403"), ErrorCode.HTTP_403,
          "YouTube indirme isteğini reddetti (HTTP 403). Motoru ve oturum ayarlarını kontrol edin."),
-        (("no space left on device", "disk full"), ErrorCode.DISK_FULL,
-         "Diskte yeterli boş alan yok."),
         (("ffmpeg", "ffprobe"), ErrorCode.FFMPEG,
          "Video işlenirken FFmpeg/FFprobe işlemi başarısız oldu."),
         (("unable to download", "timed out", "connection reset", "network is unreachable"), ErrorCode.NETWORK,
