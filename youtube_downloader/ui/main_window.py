@@ -11,7 +11,7 @@ from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QApplication, QFileDialog, QMainWindow, QMessageBox, QStyle, QTableWidgetItem
 
 from youtube_downloader.core.batch import AttemptKind, DownloadAttempt, DownloadAttemptResult, DownloadBatch
-from youtube_downloader.core.download_queue import QueueAddition, QueueEntry
+from youtube_downloader.core.download_queue import QueueAddition, QueueEntry, TaskState
 from youtube_downloader.core.errors import ErrorCode, classify_error, redact_technical_detail
 from youtube_downloader.core.operation import CancellationToken
 from youtube_downloader.core.results import BatchState, summarize_results
@@ -160,7 +160,8 @@ class MainWindow(QMainWindow):
             self.engine_page.standalone_option.setChecked(False)
         missing = [item.name for item in statuses if item.required and not item.available]
         if missing:
-            self.shell.set_readiness("Eksik: " + ", ".join(missing), "warning")
+            caption = f"Eksik: {missing[0]}" if len(missing) == 1 else f"Eksik bileşenler ({len(missing)})"
+            self.shell.set_readiness(caption, "warning", detail="Eksik bileşenler: " + ", ".join(missing))
         elif statuses:
             self.shell.set_readiness("Motor hazır", "ready")
         else:
@@ -171,11 +172,7 @@ class MainWindow(QMainWindow):
             return
         self.shell.set_readiness("Motor kontrol ediliyor…")
         self.engine_page.message.setText("Bileşen durumu kontrol ediliyor…")
-        self.activity.status_label.setText("Bileşenler denetleniyor")
-        self.activity.progress.setRange(0, 0)
-        self.activity.progress_percent.clear()
-        self.activity.progress_item.clear()
-        self.activity.set_detail()
+        self.activity.begin("Bileşenler denetleniyor")
         self._start_operation(OperationKind.REPAIR, lambda operation_id, token: ComponentStatusWorker(
             self.dependencies, operation_id, token, startup=startup,
         ))
@@ -275,6 +272,13 @@ class MainWindow(QMainWindow):
             self.queue_panel.update_progress(progress)
             if progress.progress is not None:
                 self._download_progress(progress.progress)
+            else:
+                self.activity.clear_transfer()
+                self.activity.set_detail()
+                if progress.state is TaskState.ANALYZING:
+                    self.activity.set_status("Kuyruk öğesi analiz ediliyor…", "active")
+                elif progress.state is TaskState.DOWNLOADING:
+                    self.activity.set_status("Kuyruk öğesi hazırlanıyor…", "active")
         elif active.kind is OperationKind.REPAIR:
             self._repair_progress(progress)
         elif active.kind is OperationKind.DOWNLOAD:
@@ -335,11 +339,14 @@ class MainWindow(QMainWindow):
                 self.activity.progress.reset()
                 if payload.snapshot is not None:
                     self._apply_component_snapshot(payload.snapshot)
-                    self.activity.status_label.setText("Hazır")
+                    self.activity.set_status("Etkin işlem yok")
                 else:
                     self.shell.set_readiness("Motor durumu bilinmiyor", "warning")
                     self.engine_page.message.setText(payload.message)
-                    self.activity.status_label.setText("Bileşen denetimi tamamlanmadı")
+                    if outcome.state is OperationState.CANCELLED:
+                        self.activity.set_status("Bileşen denetimi iptal edildi", "warning")
+                    else:
+                        self.activity.set_status("Bileşen denetimi tamamlanmadı", "error")
                     self.activity.set_detail(payload.message)
                 if payload.startup:
                     QTimer.singleShot(0, self._finish_startup)
@@ -353,13 +360,21 @@ class MainWindow(QMainWindow):
                 self._repair_finished(payload.result)
             elif isinstance(outcome.payload, HistoryOutcome) and self.history_panel is not None:
                 payload = outcome.payload
+                self.activity.set_status("Etkin işlem yok")
                 if payload.page is not None:
                     self.history_panel.update_page(payload.page)
                 if payload.message:
                     self.history_panel.message.setText(payload.message)
+                if outcome.state is OperationState.CANCELLED:
+                    self.history_panel.message.setText("Geçmiş işlemi iptal edildi.")
+                    self.activity.set_status("Geçmiş işlemi iptal edildi", "warning")
+                elif outcome.state is OperationState.FAILED:
+                    self.activity.set_status("Geçmiş işlemi tamamlanamadı", "error")
                 elif payload.target:
                     opened = QDesktopServices.openUrl(QUrl.fromLocalFile(str(payload.target)))
                     self.history_panel.message.setText("Açma isteği gönderildi." if opened else "Dosya veya klasör açılamadı.")
+                    if not opened:
+                        self.activity.set_status("Dosya veya klasör açılamadı", "warning")
             elif isinstance(outcome.payload, QueueOutcome) and self.queue_panel is not None:
                 payload = outcome.payload
                 if payload.tasks is not None:
@@ -367,16 +382,22 @@ class MainWindow(QMainWindow):
                 if payload.clear_input:
                     self.queue_panel.input.clear()
                 self.queue_panel.message.setText(payload.message)
+                if outcome.state is OperationState.CANCELLED:
+                    self.activity.set_status("Kuyruk işlemi iptal edildi", "warning")
+                elif outcome.state is OperationState.FAILED:
+                    self.activity.set_status("Kuyruk işlemi tamamlanamadı", "error")
+                else:
+                    self.activity.set_status("Kuyruk çalışması sona erdi" if payload.ran_tasks else "Etkin işlem yok")
                 if payload.message and not payload.ran_tasks and self.shell.current_page != "queue":
-                    self.activity.progress_item.setText(payload.message)
+                    self.activity.set_item(payload.message)
                 if payload.target and not QDesktopServices.openUrl(QUrl.fromLocalFile(str(payload.target))):
                     self.queue_panel.message.setText("Dosya veya klasör açılamadı.")
+                    self.activity.set_status("Dosya veya klasör açılamadı", "warning")
                 if payload.ran_tasks:
-                    self.activity.status_label.setText("Kuyruk çalışması sona erdi")
                     self.activity.progress.setRange(0, 100)
                     self.activity.progress.setValue(0)
                     self.activity.progress_percent.clear()
-                    self.activity.progress_item.setText("Öğe sonuçları indirme kuyruğunda gösteriliyor")
+                    self.activity.set_item("Öğe sonuçları indirme kuyruğunda gösteriliyor")
                     self.activity.set_detail(payload.message)
                     self._refresh_visible_history(changed=True)
             elif outcome.kind is OperationKind.DOWNLOAD:
@@ -392,11 +413,11 @@ class MainWindow(QMainWindow):
                         self._refresh_visible_history(changed=True)
                 elif outcome.error is not None:
                     error = classify_error(outcome.error)
-                    self.activity.status_label.setText("İndirme başarısız")
+                    self.activity.set_status("İndirme başarısız", "error")
                     self.activity.progress.setRange(0, 100)
                     self.activity.progress.setValue(0)
                     self.activity.progress_percent.setText("0%")
-                    self.activity.progress_item.setText(error.user_message)
+                    self.activity.set_item(error.user_message)
                     self.activity.set_detail(error.technical_message)
                 else:
                     self._download_finished(list(outcome.payload or ()))
@@ -406,8 +427,8 @@ class MainWindow(QMainWindow):
                     self.shell.set_readiness("Motor durumunu yenileyin", "warning")
                 self.activity.progress.setRange(0, 100)
                 self.activity.progress_percent.setText("İptal")
-                self.activity.status_label.setText("İşlem iptal edildi")
-                self.activity.progress_item.setText("İşlem durduruldu; kullanıcı dosyaları korundu")
+                self.activity.set_status("İşlem iptal edildi", "warning")
+                self.activity.set_item("İşlem durduruldu; kullanıcı dosyaları korundu")
                 self.activity.set_detail()
             elif outcome.kind is OperationKind.ANALYSIS and outcome.state is OperationState.COMPLETED:
                 self._analysis_finished(*outcome.payload)
@@ -420,8 +441,8 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             # Presentation failure cannot retain a finished thread or change committed files.
             error = classify_error(exc)
-            self.activity.status_label.setText("Sonuç gösterilemedi")
-            self.activity.progress_item.setText(error.user_message)
+            self.activity.set_status("Sonuç gösterilemedi", "error")
+            self.activity.set_item(error.user_message)
             self.activity.set_detail(error.technical_message)
         finally:
             self._sync_operation_controls()
@@ -500,8 +521,8 @@ class MainWindow(QMainWindow):
         self.download_page.download_button.setEnabled(False)
         self.activity.cancel_button.setEnabled(False)
         self.shell.set_readiness("Bileşen işlemi sürüyor…", "warning")
-        self.activity.status_label.setText("Sistem bileşenleri hazırlanıyor")
-        self.activity.progress_item.setText("Güvenli indirme ve doğrulama başlatılıyor…")
+        self.activity.set_status("Sistem bileşenleri hazırlanıyor", "active")
+        self.activity.set_item("Güvenli indirme ve doğrulama başlatılıyor…")
         self.activity.set_detail("Bu işlem internet hızına göre birkaç dakika sürebilir.")
         self.activity.progress.setRange(0, 100)
         self.activity.progress.setValue(0)
@@ -519,8 +540,8 @@ class MainWindow(QMainWindow):
         return ComponentSnapshot.read(self.dependencies)
 
     def _repair_progress(self, progress) -> None:
-        self.activity.status_label.setText(f"{progress.component} hazırlanıyor")
-        self.activity.progress_item.setText(progress.message)
+        self.activity.set_status(f"{progress.component} hazırlanıyor", "active")
+        self.activity.set_item(progress.message)
         self.activity.progress.setValue(int(progress.percent))
         self.activity.progress_percent.setText(f"{int(progress.percent)}%")
 
@@ -532,14 +553,14 @@ class MainWindow(QMainWindow):
 
         if result.success:
             if not result.installed and result.details:
-                self.activity.status_label.setText("Bileşen işlemi tamamlandı")
-                self.activity.progress_item.setText(redact_technical_detail(result.details))
+                self.activity.set_status("Bileşen işlemi tamamlandı", "success")
+                self.activity.set_item(redact_technical_detail(result.details))
                 self.activity.set_detail()
                 self.activity.progress.setValue(100)
                 self.activity.progress_percent.setText("100%")
                 return
-            self.activity.status_label.setText("Sistem bileşenleri hazır")
-            self.activity.progress_item.setText("Kurulum ve doğrulama tamamlandı")
+            self.activity.set_status("Sistem bileşenleri hazır", "success")
+            self.activity.set_item("Kurulum ve doğrulama tamamlandı")
             self.activity.progress.setValue(100)
             self.activity.progress_percent.setText("100%")
             installed = ", ".join(result.installed) or "Bileşenler"
@@ -554,8 +575,8 @@ class MainWindow(QMainWindow):
             return
 
         self._retry_action_after_repair = None
-        self.activity.status_label.setText("Bileşen kurulumu tamamlanamadı")
-        self.activity.progress_item.setText("Bazı bileşenler kurulamadı")
+        self.activity.set_status("Bileşen kurulumu tamamlanamadı", "error")
+        self.activity.set_item("Bazı bileşenler kurulamadı")
         self.activity.set_detail(", ".join(result.failed))
         box = QMessageBox(self)
         box.setIcon(QMessageBox.Icon.Warning)
@@ -572,7 +593,7 @@ class MainWindow(QMainWindow):
         self.download_page.download_button.setEnabled(bool(self.analysis))
         self.activity.cancel_button.setEnabled(False)
         self.shell.set_readiness("Motor durumunu yenileyin", "warning")
-        self.activity.status_label.setText("Bileşen kurulumu başarısız")
+        self.activity.set_status("Bileşen kurulumu başarısız", "error")
         box = QMessageBox(self)
         box.setIcon(QMessageBox.Icon.Critical)
         box.setWindowTitle("Kurulum hatası")
@@ -679,10 +700,10 @@ class MainWindow(QMainWindow):
         self._sync_operation_controls()
         if self.analysis is not None and self._can_start_operation():
             if not self._analysis_auth_matches():
-                self.activity.status_label.setText("Motor veya oturum seçimi değişti")
+                self.activity.set_status("Motor veya oturum seçimi değişti", "warning")
                 self.activity.set_detail("İndirmeden önce bağlantıyı yeni ayarlarla analiz edin.")
             elif self.activity.status_label.text() == "Motor veya oturum seçimi değişti":
-                self.activity.status_label.setText("İndirmeye hazır")
+                self.activity.set_status("Analiz tamamlandı", "success")
                 self.activity.set_detail()
 
     def analyze_url(self) -> None:
@@ -708,8 +729,8 @@ class MainWindow(QMainWindow):
         self._download_batch = None
         self.download_page.analyze_button.setEnabled(False)
         self.download_page.download_button.setEnabled(False)
-        self.activity.status_label.setText("Video analiz ediliyor…")
-        self.activity.progress_item.setText("Formatlar ve video bilgileri kontrol ediliyor")
+        self.activity.set_status("Video analiz ediliyor…", "active")
+        self.activity.set_item("Formatlar ve video bilgileri kontrol ediliyor")
         self.activity.set_detail()
         self.activity.progress_percent.setText("…")
         self.activity.progress.setRange(0, 0)
@@ -726,8 +747,8 @@ class MainWindow(QMainWindow):
         self.activity.progress.setRange(0, 100)
         self.activity.progress.setValue(0)
         self.activity.progress_percent.setText("0%")
-        self.activity.status_label.setText("İndirmeye hazır")
-        self.activity.progress_item.setText(result.title)
+        self.activity.set_status("Analiz tamamlandı", "success")
+        self.activity.set_item(result.title)
         self.activity.set_detail()
 
         self.download_page.media_title.setText(result.title)
@@ -800,8 +821,8 @@ class MainWindow(QMainWindow):
         self.activity.progress.setValue(0)
         self.activity.progress_percent.setText("0%")
         classified = classify_error(exc)
-        self.activity.status_label.setText("Analiz başarısız")
-        self.activity.progress_item.setText(classified.user_message)
+        self.activity.set_status("Analiz başarısız", "error")
+        self.activity.set_item(classified.user_message)
         self.activity.set_detail()
 
         if classified.code is ErrorCode.JS_RUNTIME and os.name == "nt":
@@ -884,7 +905,7 @@ class MainWindow(QMainWindow):
         elif action == "selection" and self._analysis_auth_matches():
             entries = self._selected_entries()
             if not entries:
-                self.activity.progress_item.setText("Oynatma listesinden en az bir öğe seçin.")
+                self.activity.set_item("Oynatma listesinden en az bir öğe seçin.")
                 return
             request = self._request_for_url(self.analysis.source_url, self._analysis_config)
             addition = QueueAddition(request, self.analysis.title, entries if self.analysis.is_playlist else ())
@@ -892,11 +913,7 @@ class MainWindow(QMainWindow):
         elif run_tasks and (task_id is not None or action == "start_all"):
             manager = QueueManager(store, self.analyzer, self.backend)
             command = lambda token, report: manager.run(task_id if action == "start" else None, browser, token, report)
-            self.activity.status_label.setText("Kuyruk başlatılıyor…")
-            self.activity.progress.setRange(0, 0)
-            self.activity.progress_percent.clear()
-            self.activity.progress_item.clear()
-            self.activity.set_detail()
+            self.activity.begin("Kuyruk başlatılıyor…")
         elif action == "recover":
             command = lambda token, _report: store.recover(token)
         elif action == "clear":
@@ -919,6 +936,9 @@ class MainWindow(QMainWindow):
             command = lambda _token, _report: handlers[action]()
         else:
             return
+        if not run_tasks:
+            self.activity.begin({"recover": "Kuyruk denetleniyor…", "open": "Dosya denetleniyor…",
+                                 "folder": "Klasör denetleniyor…"}.get(action, "Kuyruk güncelleniyor…"))
         panel.message.clear()
         self._start_operation(OperationKind.DOWNLOAD, lambda operation_id, token: QueueWorker(
             store, command, operation_id, token, clear_input=action == "add", run_tasks=run_tasks,
@@ -942,7 +962,9 @@ class MainWindow(QMainWindow):
         if panel is None or service is None or not self._can_start_operation():
             return
         query, status, media = panel.search.text(), panel.status.currentData(), panel.media.currentData()
-        panel.message.setText("Geçmiş yükleniyor…" if action not in {"open", "folder"} else "Dosya denetleniyor…")
+        status_text = "Dosya denetleniyor…" if action in {"open", "folder"} else "Geçmiş yükleniyor…"
+        panel.message.setText(status_text)
+        self.activity.begin(status_text)
 
         def command(token):
             if action in {"open", "folder"} and record_id is not None:
@@ -994,11 +1016,11 @@ class MainWindow(QMainWindow):
         self.activity.progress.setRange(0, 100)
         self.activity.progress.setValue(0)
         self.activity.progress_percent.setText("0%")
-        self.activity.status_label.setText("İndirme başlatılıyor…" if attempt.kind is AttemptKind.INITIAL else "Yeniden deneniyor…")
+        self.activity.set_status("İndirme başlatılıyor…" if attempt.kind is AttemptKind.INITIAL else "Yeniden deneniyor…", "active")
         if len(requests) > 1:
-            self.activity.progress_item.setText(f"{len(requests)} video indirme sırasına alındı")
+            self.activity.set_item(f"{len(requests)} video indirme sırasına alındı")
         else:
-            self.activity.progress_item.setText(title or f"{attempt.items[0].position}. öğe")
+            self.activity.set_item(title or f"{attempt.items[0].position}. öğe")
         self.activity.set_detail()
 
         source_url = self.analysis.source_url if self.analysis else ""
@@ -1011,7 +1033,7 @@ class MainWindow(QMainWindow):
         )
 
     def _download_progress(self, progress) -> None:
-        self.activity.status_label.setText(progress.status)
+        self.activity.set_status(progress.status, "active")
         percent = progress.percent
         if percent is None or not isfinite(percent):
             self.activity.progress.setRange(0, 0)
@@ -1101,35 +1123,34 @@ class MainWindow(QMainWindow):
             quality_details = "\n".join(filter(None, (warning, quality_details)))
 
         if not results:
-            self.activity.status_label.setText("İndirme başlatılamadı")
+            self.activity.set_status("İndirme başlatılamadı", "error")
             self.activity.progress.setValue(0)
             self.activity.progress_percent.setText("0%")
-            self.activity.progress_item.setText("İndirilecek görev bulunamadı")
+            self.activity.set_item("İndirilecek görev bulunamadı")
             self.activity.set_detail()
             return
 
         if summary.state is BatchState.CANCELLED:
-            self.activity.status_label.setText("İndirme iptal edildi")
+            self.activity.set_status("İndirme iptal edildi", "warning")
             self.activity.progress_percent.setText("İptal")
             if successes:
-                self.activity.progress_item.setText(f"İptal edilmeden önce {len(successes)} dosya tamamlandı")
+                self.activity.set_item(f"İptal edilmeden önce {len(successes)} dosya tamamlandı")
                 self.activity.set_detail(str(self.save_path))
             else:
-                self.activity.progress_item.setText("İşlem kullanıcı tarafından durduruldu")
+                self.activity.set_item("İşlem kullanıcı tarafından durduruldu")
                 self.activity.set_detail("Tamamlanmamış indirme daha sonra yeniden başlatılabilir.")
             return
 
         if summary.state is BatchState.COMPLETED:
-            self.activity.status_label.setText(f"Tamamlandı · {len(successes)} dosya")
+            self.activity.set_status(f"Tamamlandı · {len(successes)} dosya", "success")
             self.activity.progress.setValue(100)
             self.activity.progress_percent.setText("100%")
             if len(successes) == 1 and successes[0].output_path:
-                self.activity.progress_item.setText(successes[0].output_path.name)
-                self.activity.progress_item.setToolTip(str(successes[0].output_path))
+                self.activity.set_item(successes[0].output_path.name, tooltip=str(successes[0].output_path))
                 self.activity.set_detail(quality_details or str(successes[0].output_path.parent))
                 message = f"Dosya kaydedildi:\n{successes[0].output_path}"
             else:
-                self.activity.progress_item.setText(f"{len(successes)} video başarıyla indirildi")
+                self.activity.set_item(f"{len(successes)} video başarıyla indirildi")
                 self.activity.set_detail(quality_details or str(self.save_path))
                 message = f"{len(successes)} video başarıyla indirildi."
             if quality_details:
@@ -1143,17 +1164,17 @@ class MainWindow(QMainWindow):
                 counts.append(f"{len(failures)} hata")
             if cancelled:
                 counts.append(f"{len(cancelled)} iptal")
-            self.activity.status_label.setText("Kısmen tamamlandı · " + ", ".join(counts))
+            self.activity.set_status("Kısmen tamamlandı · " + ", ".join(counts), "warning")
             self.activity.progress_percent.setText("Kısmi")
-            self.activity.progress_item.setText("Tamamlanan dosyalar korundu")
+            self.activity.set_item("Tamamlanan dosyalar korundu")
             if not failures:
                 self.activity.set_detail("\n".join(filter(None, (f"{len(cancelled)} öğe iptal edildi", quality_details))))
                 return
         else:
-            self.activity.status_label.setText("İndirme başarısız")
+            self.activity.set_status("İndirme başarısız", "error")
             self.activity.progress.setValue(0)
             self.activity.progress_percent.setText("0%")
-            self.activity.progress_item.setText(failures[0].error_message or "İndirme tamamlanamadı")
+            self.activity.set_item(failures[0].error_message or "İndirme tamamlanamadı")
 
         self.activity.set_detail(quality_details)
         repairable = next(
@@ -1234,7 +1255,8 @@ class MainWindow(QMainWindow):
             return
         active.token.cancel()
         self._sync_operation_controls()
-        self.activity.status_label.setText("İptal ediliyor…")
+        self.activity.set_status("İptal ediliyor…", "warning")
+        self.activity.clear_transfer()
         self.activity.set_detail("Etkin işlem durduruluyor; gömülü motorun yanıtı beklenebilir")
 
     def _confirm_close_active_operation(self) -> bool:
@@ -1281,7 +1303,8 @@ class MainWindow(QMainWindow):
             return
         active.token.cancel()
         self._sync_operation_controls()
-        self.activity.status_label.setText("Kapatılıyor…")
+        self.activity.set_status("Kapatılıyor…", "warning")
+        self.activity.clear_transfer()
         self.activity.set_detail("Etkin işlemin ve sahip olunan kaynakların durması bekleniyor")
 
     def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt API name

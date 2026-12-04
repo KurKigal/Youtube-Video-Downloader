@@ -180,3 +180,6 @@ def test_themes_have_readable_text_control_boundaries_and_focus():
         assert contrast(theme.accent, theme.selection) >= 3
         assert contrast(theme.accent, theme.hover) >= 3
         assert contrast(theme.text, theme.selection) >= 4.5
+        assert contrast(theme.text, theme.header) >= 4.5
+        assert contrast(theme.secondary, theme.disabled) >= 4.5
+        assert contrast(theme.control, theme.header) >= 3

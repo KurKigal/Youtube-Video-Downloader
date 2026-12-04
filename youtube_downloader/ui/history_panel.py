@@ -11,10 +11,11 @@ from PySide6.QtWidgets import (
 
 from youtube_downloader.core.progress import byte_label
 from youtube_downloader.services.history import Availability, HISTORY_PAGE_SIZE, HistoryPage
-from youtube_downloader.ui.components import ActionLayout, page_title
+from youtube_downloader.ui.components import STATUS_TONE, ActionLayout, TableIndicatorDelegate, action_group, page_title
 
 
 _STATUS = {"completed": "Tamamlandı", "failed": "Başarısız", "cancelled": "İptal edildi"}
+_TONE = {"completed": "success", "failed": "error", "cancelled": "secondary"}
 _AVAILABILITY = {Availability.NONE: "—", Availability.AVAILABLE: "Mevcut", Availability.MISSING: "Bulunamadı",
                  Availability.INACCESSIBLE: "Erişilemiyor", Availability.CHANGED: "Değişmiş",
                  Availability.UNVERIFIED: "Kimlik bilinmiyor"}
@@ -52,12 +53,17 @@ class HistoryPanel(QFrame):
         self.table.setAccessibleName("İndirme geçmişi kayıtları")
         self.table.setHorizontalHeaderLabels(["Başlık", "Tarih", "Durum", "Biçim", "Kalite", "Boyut", "Dosya"])
         self.table.verticalHeader().hide()
-        self.table.verticalHeader().setDefaultSectionSize(28)
+        self.table.verticalHeader().setDefaultSectionSize(29)
         self.table.setAlternatingRowColors(True)
+        self.table.setItemDelegate(TableIndicatorDelegate(self.table))
         self.table.setShowGrid(False)
         header = self.table.horizontalHeader()
+        header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        for column, width in ((1, 116), (2, 90), (3, 56), (4, 98), (5, 68), (6, 84)):
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
+        self.table.horizontalHeaderItem(5).setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        for column, width in ((1, 121), (2, 102), (4, 102), (6, 86)):
             self.table.setColumnWidth(column, width)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
@@ -66,22 +72,27 @@ class HistoryPanel(QFrame):
         layout.addWidget(self.table)
 
         self.buttons = {}
-        for group in ((("previous", "Önceki"), ("next", "Sonraki"), ("refresh", "Yenile"),
-                       ("open", "Dosyayı aç"), ("folder", "Klasörü aç")),
-                      (("details", "Kayıt ayrıntıları"), ("copy", "Bağlantıyı kopyala"),
-                       ("remove", "Kaydı kaldır"), ("clear", "Geçmişi temizle"))):
-            bar = ActionLayout()
-            for action, label in group:
-                button = QPushButton(label)
-                button.clicked.connect(lambda _checked=False, key=action: self._action(key))
-                self.buttons[action] = button
-                bar.addWidget(button)
-            layout.addLayout(bar)
+        for action, label in (
+            ("previous", "Önceki"), ("next", "Sonraki"), ("refresh", "Yenile"),
+            ("open", "Dosyayı aç"), ("folder", "Klasörü aç"), ("details", "Kayıt ayrıntıları"),
+            ("copy", "Bağlantıyı kopyala"), ("remove", "Kaydı kaldır"), ("clear", "Geçmişi temizle"),
+        ):
+            button = QPushButton(label)
+            button.clicked.connect(lambda _checked=False, key=action: self._action(key))
+            self.buttons[action] = button
         self.message = QLabel("Geçmiş henüz yüklenmedi.")
         self.message.setObjectName("Muted")
         self.message.setTextFormat(Qt.TextFormat.PlainText)
         self.message.setWordWrap(True)
-        layout.addWidget(self.message)
+        pagination = QHBoxLayout()
+        pagination.addWidget(self.message, 1)
+        pagination.addWidget(action_group(*(self.buttons[key] for key in ("previous", "next", "refresh"))))
+        layout.addLayout(pagination)
+        actions = ActionLayout()
+        actions.setSpacing(12)
+        for keys in (("open", "folder"), ("details", "copy"), ("remove", "clear")):
+            actions.addWidget(action_group(*(self.buttons[key] for key in keys)))
+        layout.addLayout(actions)
         self.debounce = QTimer(self)
         self.debounce.setInterval(250)
         self.debounce.setSingleShot(True)
@@ -125,6 +136,8 @@ class HistoryPanel(QFrame):
                 item = QTableWidgetItem(value)
                 item.setToolTip(value)
                 self.table.setItem(index, col, item)
+            self.table.item(index, 2).setData(STATUS_TONE, "warning" if row["partial"] else _TONE[row["status"]])
+            self.table.item(index, 5).setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             self.table.item(index, 0).setToolTip("\n".join(filter(None, (title, row["playlist_title"], row["url"]))))
             self.table.item(index, 2).setToolTip("\n".join(filter(None, (state, row["error"]))))
             self.table.item(index, 4).setToolTip(f"{values[4]}\nİstenen: {row['requested']}")

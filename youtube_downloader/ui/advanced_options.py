@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Signal
-from PySide6.QtWidgets import QCheckBox, QComboBox, QFormLayout, QPushButton, QSpinBox, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QCheckBox, QComboBox, QFormLayout, QLabel, QPushButton, QSpinBox, QVBoxLayout, QWidget
 
 from youtube_downloader.core.media_options import BITRATES
 from youtube_downloader.core.models import AudioFormat, FilenameTemplate, MediaOptions, MediaType, SubtitleMode, SubtitleSource
@@ -13,7 +13,8 @@ class AdvancedOptionsPanel(QWidget):
     def __init__(self):
         super().__init__()
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 8, 0, 8)
+        layout.setContentsMargins(0, 4, 0, 2)
+        layout.setSpacing(6)
         self.toggle = QPushButton("Gelişmiş seçenekler ▸")
         self.toggle.setAccessibleName("Gelişmiş seçenekler")
         self.toggle.setCheckable(True)
@@ -21,6 +22,7 @@ class AdvancedOptionsPanel(QWidget):
         self.fields = QWidget()
         form = QFormLayout(self.fields)
         form.setContentsMargins(0, 0, 0, 0)
+        form.setVerticalSpacing(5)
         form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         self.bitrate = QComboBox()
         self.bitrate.setToolTip("Dönüşümün hedef bit hızı. Kaynakta kaybolan bilgiyi geri getirmez.")
@@ -37,11 +39,18 @@ class AdvancedOptionsPanel(QWidget):
         self.rate.setSuffix(" KiB/sn")
         self.metadata = QCheckBox("Başlık ve kanal bilgisini göm")
         self.thumbnail = QCheckBox("Küçük resmi ayrı dosyaya kaydet")
-        for label, field in (("Ses bit hızı", self.bitrate), ("Altyazı dili", self.subtitle),
-                             ("Altyazı çıktısı", self.subtitle_mode), ("Dosya adı", self.filename),
-                             ("Aktarım sınırı", self.rate)):
-            field.setAccessibleName(label)
-            form.addRow(label, field)
+        for title, fields in (
+            ("Altyazılar", (("Dil ve kaynak", self.subtitle), ("Altyazı çıktısı", self.subtitle_mode))),
+            ("Dosya adlandırma", (("Dosya adı", self.filename),)),
+            ("Aktarım ayarları", (("Aktarım sınırı", self.rate),)),
+            ("Ek çıktılar", (("Ses bit hızı", self.bitrate),)),
+        ):
+            heading = QLabel(title)
+            heading.setObjectName("GroupLabel")
+            form.addRow(heading)
+            for label, field in fields:
+                field.setAccessibleName(label)
+                form.addRow(label, field)
         form.addRow(self.metadata)
         form.addRow(self.thumbnail)
         layout.addWidget(self.fields)

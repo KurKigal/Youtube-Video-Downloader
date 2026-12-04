@@ -15,12 +15,14 @@ the current operation across pages. Native window decorations remain in use.
 
 | Token | Dark | Light |
 | --- | --- | --- |
-| Background | `#181A1D` | `#F2F3F5` |
-| Surface | `#212428` | `#FAFAFB` |
-| Border | `#34383E` | `#D8DCE1` |
+| Background | `#181A1D` | `#EDF0F4` |
+| Surface | `#212428` | `#FCFCFD` |
+| Border | `#34383E` | `#BEC8D3` |
 | Primary text | `#E2E4E7` | `#25282D` |
-| Secondary text | `#A1A7AF` | `#656C76` |
+| Secondary text | `#A1A7AF` | `#566373` |
 | Accent | `#7C9FCE` | `#426B9C` |
+| Table header and activity surface | `#25292E` | `#E2E8EF` |
+| Disabled surface | `#1C1F23` | `#E7EBF0` |
 
 Use neutral surfaces, restrained accent for the primary action/selection/focus,
 clear typography and consistent spacing. Do not use glass effects, gradients,
@@ -37,13 +39,13 @@ verify enabled control boundaries, accent-filled text and focus contrast.
 
 | Pair | Dark ratio | Light ratio |
 | --- | --- | --- |
-| Primary text / background | 13.69:1 | 13.32:1 |
-| Primary text / surface | 12.23:1 | 14.18:1 |
-| Secondary text / background | 7.19:1 | 4.78:1 |
-| Secondary text / surface | 6.43:1 | 5.08:1 |
-| Accent / background | 6.40:1 | 4.96:1 |
-| Accent / surface | 5.72:1 | 5.28:1 |
-| Border / surface | 1.32:1 | 1.32:1 |
+| Primary text / background | 13.69:1 | 12.94:1 |
+| Primary text / surface | 12.23:1 | 14.42:1 |
+| Secondary text / background | 7.19:1 | 5.36:1 |
+| Secondary text / surface | 6.43:1 | 5.97:1 |
+| Accent / background | 6.40:1 | 4.82:1 |
+| Accent / surface | 5.72:1 | 5.37:1 |
+| Border / surface | 1.32:1 | 1.65:1 |
 | White / accent fill | 2.72:1 | 5.50:1 |
 | `#181A1D` / accent fill | 6.40:1 | 3.17:1 |
 
@@ -92,6 +94,12 @@ a claim of complete desktop accessibility conformance.
 The palettes and shared QSS live in `ui/themes.py`. The shell draws the five
 line icons with Qt at multiple pixel densities. Reusable surface, label and
 scroll helpers live in `ui/components.py`.
+
+Phase 07.1 strengthens the light-theme surface hierarchy and groups related table
+actions. Text labels accompany status markers. An inline bar represents a known
+transfer fraction, and the shared activity area remains indeterminate during
+processing with an unknown duration. Component version cells show a short version
+while their tooltips retain the full probe text.
 
 ## Feedback and interaction
 

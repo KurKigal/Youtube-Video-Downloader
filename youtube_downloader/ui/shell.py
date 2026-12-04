@@ -113,12 +113,15 @@ class DesktopShell(QWidget):
         self.stack.setCurrentWidget(page)
         self.page_changed.emit(key)
 
-    def set_readiness(self, text, state=""):
+    def set_readiness(self, text, state="", *, detail=None):
         self._readiness = text
-        self.readiness.setAccessibleName(text)
-        self.readiness.setToolTip(text)
+        explanation = detail or text
+        self.readiness.setAccessibleName(explanation)
+        self.readiness.setToolTip(explanation)
+        self.readiness.setWhatsThis(explanation)
         self.readiness.setProperty("state", state)
-        self.readiness.setText("●" if self._compact else text)
+        symbol = {"ready": "✓", "warning": "!"}.get(state, "·")
+        self.readiness.setText(symbol if self._compact else text)
         self.readiness.style().unpolish(self.readiness)
         self.readiness.style().polish(self.readiness)
 
@@ -138,7 +141,8 @@ class DesktopShell(QWidget):
                                       else Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.sidebar.setMaximumWidth(52 if compact else 16777215)
         self.readiness.setAlignment(Qt.AlignmentFlag.AlignCenter if compact else Qt.AlignmentFlag.AlignLeft)
-        self.set_readiness(self._readiness, self.readiness.property("state"))
+        self.readiness.setFocusPolicy(Qt.FocusPolicy.TabFocus if compact else Qt.FocusPolicy.NoFocus)
+        self.set_readiness(self._readiness, self.readiness.property("state"), detail=self.readiness.toolTip())
 
 
 class ActivityPanel(QFrame):
@@ -147,11 +151,11 @@ class ActivityPanel(QFrame):
         self.setObjectName("Activity")
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 8, 16, 8)
-        layout.setSpacing(4)
+        layout.setSpacing(3)
         row = QHBoxLayout()
         row.setSpacing(8)
-        self.status_label = QLabel("Hazır")
-        self.status_label.setObjectName("Section")
+        self.status_label = QLabel("Etkin işlem yok")
+        self.status_label.setObjectName("ActivityStatus")
         self.status_label.setWordWrap(True)
         row.addWidget(self.status_label, 1)
         self.progress = QProgressBar()
@@ -182,6 +186,7 @@ class ActivityPanel(QFrame):
         self.progress_item.setObjectName("Muted")
         self.progress_item.setTextFormat(Qt.TextFormat.PlainText)
         self.progress_item.setWordWrap(True)
+        self.progress_item.hide()
         layout.addWidget(self.progress_item)
         detail = QScrollArea()
         detail.setFrameShape(QFrame.Shape.NoFrame)
@@ -214,3 +219,26 @@ class ActivityPanel(QFrame):
         self.details_button.setVisible(bool(text))
         if not text:
             self.details_button.setChecked(False)
+
+    def set_status(self, text, tone="idle"):
+        self.status_label.setText(text)
+        if self.status_label.property("state") != tone:
+            self.status_label.setProperty("state", tone)
+            self.status_label.style().unpolish(self.status_label)
+            self.status_label.style().polish(self.status_label)
+
+    def set_item(self, text="", *, tooltip=""):
+        self.progress_item.setText(text)
+        self.progress_item.setToolTip(tooltip or text)
+        self.progress_item.setVisible(bool(text))
+
+    def begin(self, text):
+        self.set_status(text, "active")
+        self.set_item()
+        self.set_detail()
+        self.clear_transfer()
+
+    def clear_transfer(self):
+        self.progress.setRange(0, 0)
+        self.progress_percent.clear()
+        self.metrics.clear()
