@@ -187,3 +187,9 @@ See the [Phase 03 implementation report](../reports/PHASE_03_IMPLEMENTATION_REPO
 - STAB-001 and STAB-002 extend to the queue through the Qt registry, cross-instance desktop execution lease and existing cancellation boundary. The scheduler runs one task and child at a time.
 - DATA-002 queue recovery accepts only the exact no-clobber destination with the recorded ownership and byte identity. An unresolved intent blocks retry. Queue removal preserves all media.
 - Phase 03 regression coverage limitations remain tracked for Phase 10. See the [Phase 04 implementation report](../reports/PHASE_04_IMPLEMENTATION_REPORT.md).
+
+## Phase 05 disposition
+
+- DATA-002 now extends to historical success. New completed records require the established publication proof. Availability changes leave historical outcomes intact.
+- ENG-007 retains separate item outcomes for playlist repeats, cancellations and retries. Replay keys protect against repeated recovery and restore of deleted history metadata.
+- The version 2 migration separates history retention from state, queue recovery and owned files. Engine, platform and packaging limitations from earlier phases remain tracked. See the [Phase 05 report](../reports/PHASE_05_IMPLEMENTATION_REPORT.md).

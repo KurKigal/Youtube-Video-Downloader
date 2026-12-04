@@ -48,12 +48,9 @@ Global constraints: retain PySide6, current source and functionality; local-firs
 
 ## Phase 05 — History & Local Storage
 
-- Objective/scope: durable local history, search/filter, file availability, explicit open file/folder and history deletion, schema migrations.
-- Exclusions: cloud synchronization, media-file deletion implied by history removal and redesign of all pages.
-- Dependencies/modules: 04 database/repositories; history_service, storage, future history page.
-- Deliverables: searchable outcomes linked to tasks and explicit retained/deleted metadata policy.
-- Risks/rollback: stale paths, accidental deletion, old schema reads; transactionally migrate with backup, disable feature if incompatible, preserve actual media.
-- Gate: missing/moved files handled safely; removing history cannot silently erase outputs; search results and migration rollback tested.
+- Phase 05 delivers a searchable and paged local history for queue and immediate downloads. It displays playlist item outcomes, requested and measured quality, verified size and current file availability.
+- Schema version 2 migrates the live queue transactionally and keeps history retention independent. Published outputs and unresolved recovery evidence survive history deletion.
+- Windows verification covers migration rollback, replay, file unavailability, publication reconciliation and Qt history controls. See the [Phase 05 report](../reports/PHASE_05_IMPLEMENTATION_REPORT.md).
 
 ## Phase 06 — Advanced Media Features
 

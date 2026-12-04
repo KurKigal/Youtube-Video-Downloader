@@ -61,6 +61,8 @@ flowchart TD
 
 Phase 04 queue jobs add a publication callback inside the existing cancellation boundary. A committed SQLite intent names the exact no-clobber destination and verified file identity before its filesystem publication. Failure to record the intent stops publication. Startup compares the exact destination identity and SHA-256 before promoting a stranded child. Uncertain destinations and private staging remain untouched. See the [task state machine](DOWNLOAD_TASK_STATE_MACHINE.md).
 
+Phase 05 uses the same callback for immediate-download history. It retains the verified size and file stamp from publication along with the probed quality. Ordinary history browsing checks metadata and readability. Recovery of pending intents still requires the exact destination and byte digest. Removing history metadata affects neither the media nor pending finalization evidence.
+
 Publication uses `os.link(source, destination, follow_symlinks=False)` on the same
 filesystem. Atomic EEXIST behavior handles a destination created after allocation
 planning. If the desired name already exists, try `name (1).ext`, `name (2).ext`,

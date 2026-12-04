@@ -6,8 +6,8 @@ from math import isfinite
 from pathlib import Path
 from uuid import uuid4
 
-from PySide6.QtCore import QEvent, Qt, QThread, QTimer, Signal, Slot
-from PySide6.QtGui import QFont, QPixmap
+from PySide6.QtCore import QEvent, Qt, QThread, QTimer, QUrl, Signal, Slot
+from PySide6.QtGui import QDesktopServices, QFont, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -49,12 +49,14 @@ from youtube_downloader.services.dependencies import DependencyService
 from youtube_downloader.services.component_manager import ManagedComponentService
 from youtube_downloader.services.downloader import YtDlpBackend
 from youtube_downloader.services.engine_config import EngineConfig
+from youtube_downloader.services.history import HistoryService
 from youtube_downloader.services.queue_manager import QueueManager, QueueProgress
 from youtube_downloader.services.queue_store import QueueStore
 from youtube_downloader.ui.queue_panel import QueuePanel
+from youtube_downloader.ui.history_panel import HistoryPanel
 from youtube_downloader.ui.workers import (
     AnalysisWorker, DependencyRepairWorker, DownloadWorker,
-    OperationKind, OperationOutcome, OperationState, QueueOutcome, QueueWorker,
+    HistoryOutcome, HistoryWorker, OperationKind, OperationOutcome, OperationState, QueueOutcome, QueueWorker,
 )
 
 
@@ -299,6 +301,8 @@ class MainWindow(QMainWindow):
         self.repair_service = ManagedComponentService(self.dependencies)
         self.queue_store = queue_store
         self.queue_panel: QueuePanel | None = None
+        self.history = HistoryService(queue_store) if queue_store is not None else None
+        self.history_panel: HistoryPanel | None = None
         self.analysis = None
         self._analysis_config = EngineConfig()
         self._download_batch: DownloadBatch | None = None
@@ -355,6 +359,11 @@ class MainWindow(QMainWindow):
         self.components_button.setObjectName("Ghost")
         self.components_button.clicked.connect(self._manage_components)
         header.addWidget(self.components_button, 0, Qt.AlignmentFlag.AlignTop)
+        if self.history is not None:
+            self.history_button = QPushButton("Geçmiş")
+            self.history_button.setObjectName("Ghost")
+            self.history_button.clicked.connect(self._toggle_history)
+            header.addWidget(self.history_button, 0, Qt.AlignmentFlag.AlignTop)
         outer.addLayout(header)
 
         url_card = self._card()
@@ -563,6 +572,9 @@ class MainWindow(QMainWindow):
         if self.queue_store is not None:
             self.queue_panel = QueuePanel(self._queue_action)
             outer.addWidget(self.queue_panel)
+            self.history_panel = HistoryPanel(self._history_action)
+            self.history_panel.hide()
+            outer.addWidget(self.history_panel)
         outer.addStretch(1)
 
         self._sync_option_visibility()
@@ -669,6 +681,9 @@ class MainWindow(QMainWindow):
                 active and isinstance(active.worker, QueueWorker) and active.worker.run_tasks
                 and active.terminal is None and not active.token.cancelled and not self._closing
             ), selection=self._analysis_auth_matches())
+        if self.history_panel is not None:
+            self.history_button.setEnabled(idle)
+            self.history_panel.set_admission(idle)
         for kind, button in ((AttemptKind.FAILED, self.retry_failed_button),
                              (AttemptKind.CANCELLED, self.retry_cancelled_button)):
             attempt = self._download_batch.plan(kind) if self._download_batch else None
@@ -688,7 +703,7 @@ class MainWindow(QMainWindow):
             active.thread = thread
             worker = factory(active.operation_id, active.token)
             active.worker = worker
-            if self.queue_store is not None and not isinstance(worker, QueueWorker):
+            if self.queue_store is not None and not isinstance(worker, (QueueWorker, HistoryWorker)):
                 worker.runner = self.queue_store.runner
             self._sync_operation_controls()
             worker.moveToThread(thread)
@@ -776,7 +791,15 @@ class MainWindow(QMainWindow):
 
     def _present_operation_outcome(self, outcome: OperationOutcome) -> None:
         try:
-            if isinstance(outcome.payload, QueueOutcome) and self.queue_panel is not None:
+            if isinstance(outcome.payload, HistoryOutcome) and self.history_panel is not None:
+                payload = outcome.payload
+                if payload.page is not None:
+                    self.history_panel.update_page(payload.page)
+                if payload.message:
+                    self.history_panel.message.setText(payload.message)
+                elif payload.target and not QDesktopServices.openUrl(QUrl.fromLocalFile(str(payload.target))):
+                    self.history_panel.message.setText("Dosya veya klasör açılamadı.")
+            elif isinstance(outcome.payload, QueueOutcome) and self.queue_panel is not None:
                 payload = outcome.payload
                 if payload.tasks is not None:
                     self.queue_panel.update_tasks(payload.tasks)
@@ -790,6 +813,7 @@ class MainWindow(QMainWindow):
                     self.progress_percent.clear()
                     self.progress_item.setText("Öğe sonuçları indirme kuyruğunda gösteriliyor")
                     self.progress_detail.setText(payload.message)
+                    self._refresh_visible_history()
             elif outcome.kind is OperationKind.DOWNLOAD:
                 if isinstance(outcome.payload, DownloadAttemptResult):
                     completed = outcome.payload
@@ -797,6 +821,10 @@ class MainWindow(QMainWindow):
                     if (batch is not None and batch.batch_id == completed.attempt.batch_id
                             and batch.revision == completed.attempt.revision + 1):
                         self._download_finished(list(batch.results), missing_committed=completed.missing_committed)
+                        if completed.history_warning:
+                            detail = self.progress_detail.text()
+                            self.progress_detail.setText("\n".join(filter(None, (detail, completed.history_warning))))
+                        self._refresh_visible_history()
                 elif outcome.error is not None:
                     error = classify_error(outcome.error)
                     self.status_label.setText("İndirme başarısız")
@@ -1271,6 +1299,36 @@ class MainWindow(QMainWindow):
             store, command, operation_id, token, clear_input=action == "add", run_tasks=run_tasks,
         ))
 
+    def _toggle_history(self) -> None:
+        panel = self.history_panel
+        if panel is None or not self._can_start_operation():
+            return
+        panel.setVisible(not panel.isVisible())
+        if panel.isVisible():
+            self._history_action("refresh")
+            QTimer.singleShot(0, lambda: self.main_scroll.ensureWidgetVisible(panel))
+
+    def _refresh_visible_history(self) -> None:
+        if self.history_panel is not None and self.history_panel.isVisible():
+            QTimer.singleShot(0, lambda: self._history_action("refresh"))
+
+    def _history_action(self, action: str, record_id: int | None = None, offset: int = 0) -> None:
+        panel, service = self.history_panel, self.history
+        if panel is None or service is None or not self._can_start_operation():
+            return
+        query, status, media = panel.search.text(), panel.status.currentData(), panel.media.currentData()
+
+        def command(token):
+            if action in {"open", "folder"} and record_id is not None:
+                return HistoryOutcome(target=service.open_target(record_id, folder=action == "folder"))
+            if action == "remove" and record_id is not None:
+                service.remove(record_id)
+            elif action == "clear":
+                service.remove()
+            return HistoryOutcome(page=service.page(query, status, media, offset, token=token))
+
+        self._start_operation(OperationKind.DOWNLOAD, lambda operation_id, token: HistoryWorker(command, operation_id, token))
+
     def _retry_auth_matches(self, attempt: DownloadAttempt) -> bool:
         browser = self.cookies_combo.currentData()
         return all(item.request.browser_cookies == browser for item in attempt.items)
@@ -1317,9 +1375,13 @@ class MainWindow(QMainWindow):
             self.progress_item.setText(title or f"{attempt.items[0].position}. öğe")
         self.progress_detail.clear()
 
+        source_url = self.analysis.source_url if self.analysis else ""
+        playlist_title = self.analysis.title if self.analysis and self.analysis.is_playlist else ""
         self._start_operation(
             OperationKind.DOWNLOAD,
-            lambda operation_id, token: DownloadWorker(self.backend, requests, operation_id, token, attempt=attempt),
+            lambda operation_id, token: DownloadWorker(self.backend, requests, operation_id, token, attempt=attempt,
+                                                       history=self.history, source_url=source_url,
+                                                       playlist_title=playlist_title),
         )
 
     def _download_progress(self, progress) -> None:

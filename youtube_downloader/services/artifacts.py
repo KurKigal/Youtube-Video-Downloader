@@ -65,6 +65,8 @@ class PublicationProof:
     directory_identity: tuple[int, int]
     file_stamp: tuple[int, int, int, int]
     sha256: str
+    title: str = ""
+    actual_quality: str = ""
 
     def matches(self, output_dir: Path, token: CancellationToken) -> bool:
         path = Path(self.destination)

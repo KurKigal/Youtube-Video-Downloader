@@ -41,6 +41,7 @@ class DownloadAttemptResult:
     attempt: DownloadAttempt
     results: tuple[DownloadResult, ...]
     missing_committed: tuple[Path, ...] = ()
+    history_warning: str = ""
 
 
 @dataclass(frozen=True, slots=True)

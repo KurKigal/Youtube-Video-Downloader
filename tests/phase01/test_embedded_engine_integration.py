@@ -257,3 +257,7 @@ def test_phase04_native_embedded_backend_commits_queue_output(local_clip, tmp_pa
     assert task.state is TaskState.COMPLETED, task.error
     assert task.items[0].output.read_bytes() == original.read_bytes()
     assert tuple(request.output_dir.iterdir()) == (task.items[0].output,)
+    from youtube_downloader.services.history import HistoryService
+
+    history, = HistoryService(store).page().rows
+    assert history["size"] == len(original.read_bytes()) and "64p" in history["actual"]

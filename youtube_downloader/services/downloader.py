@@ -234,7 +234,15 @@ class YtDlpBackend:
                 with token.finalize():
                     output = artifacts.publish(source, name=output_name)
             else:
-                output = artifacts.publish(source, name=output_name, before_publish=before_publish, token=token)
+                if request.media_type is MediaType.VIDEO:
+                    actual = quality_report.actual.label if quality_report and quality_report.actual else f"{probe.height}p"
+                else:
+                    actual = f"{probe.audio_codec.upper()} · {probe.audio_sample_rate} Hz · {probe.audio_channels} kanal"
+
+                def prepare_history(proof: PublicationProof) -> None:
+                    before_publish(replace(proof, title=redact_technical_detail(title)[:250], actual_quality=actual))
+
+                output = artifacts.publish(source, name=output_name, before_publish=prepare_history, token=token)
             warnings = list(diagnostics.messages)
             try:
                 artifacts.cleanup_success()

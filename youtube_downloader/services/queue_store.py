@@ -20,9 +20,10 @@ from youtube_downloader.core.operation import CancellationToken
 from youtube_downloader.core.urls import URLIntent
 from .artifacts import PublicationProof
 from .component_store import safe_path
+from .history import HISTORY_SCHEMA, HistoryItem, HistoryService, backfill_history, mark_partial, read_proof, write_history
 
 
-_SCHEMA_VERSION = 1
+_SCHEMA_VERSION = 2
 _ACTIVE_SQL = "('analyzing', 'downloading', 'processing')"
 _SCHEMA = (
     """CREATE TABLE tasks (
@@ -129,10 +130,15 @@ class QueueStore:
         if version == _SCHEMA_VERSION:
             connection.commit()
             return
-        if version != 0 or connection.execute("SELECT 1 FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").fetchone():
+        if version == 0 and not connection.execute("SELECT 1 FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").fetchone():
+            for statement in _SCHEMA:
+                connection.execute(statement)
+        elif version != 1:
             raise QueueError("Kuyruk veritabanı şeması bu sürümle uyumlu değil.")
-        for statement in _SCHEMA:
+        for statement in HISTORY_SCHEMA:
             connection.execute(statement)
+        if version == 1:
+            backfill_history(connection)
         connection.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
         connection.commit()
 
@@ -223,6 +229,10 @@ class QueueStore:
             if TaskState(row["state"]) is not TaskState.QUEUED:
                 raise QueueError("Yalnızca bekleyen görev kuyruktan iptal edilebilir.")
             self._state(db, row, TaskState.CANCELLED)
+            task = self._task(row)
+            attempt = f"pending:{uuid4().hex}"
+            skipped = db.execute("SELECT * FROM items WHERE task_id=? AND state='queued'", (task_id,)).fetchall()
+            self._cancel_history(db, task, attempt, skipped)
             db.execute("UPDATE items SET state='cancelled' WHERE task_id=? AND state='queued'", (task_id,))
 
     def remove(self, task_id: str | None = None) -> None:
@@ -321,13 +331,14 @@ class QueueStore:
 
     def finish_item(self, task: QueueTask, item_id: str, result: DownloadResult) -> TaskState:
         with self._session(write=True) as db:
-            self._owned(db, task)
-            self._owned_item(db, task, item_id)
+            row = self._owned(db, task)
+            item = self._owned_item(db, task, item_id)
             intent = db.execute("SELECT proof FROM publications WHERE item_id=? AND attempt_id=?",
                                 (item_id, task.attempt_id)).fetchone()
-            output, error = None, None
+            output, error, proof = None, None, None
             if result.success and result.output_validated and result.output_path and intent:
-                output = json.loads(intent["proof"])["destination"]
+                proof = read_proof(intent["proof"])
+                output = proof.destination
                 if Path(output) != result.output_path:
                     raise QueueError("Yayımlanan dosya kuyruk kaydıyla eşleşmedi.")
                 state = TaskState.COMPLETED
@@ -343,7 +354,34 @@ class QueueStore:
                        (state.value, output, error, title, item_id))
             if title and task.intent is URLIntent.VIDEO:
                 db.execute("UPDATE tasks SET title=? WHERE id=?", (title, task.id))
+            if state is not TaskState.INTERRUPTED:
+                entry = self._history_item(task, item, task.attempt_id, title, playlist_title=row["title"])
+                write_history(db, entry, state.value, proof=proof, error=error)
             return state
+
+    @staticmethod
+    def _history_item(task, row, attempt_id, title="", *, playlist_title=""):
+        request = replace(task.request, url=row["url"]) if row else task.request
+        playlist = task.intent is URLIntent.PLAYLIST
+        return HistoryItem.from_request("queue", task.id, row["id"] if row else "", attempt_id,
+                                        title or (row["title"] if row else task.title), request, task.request.url,
+                                        playlist_title=(playlist_title or task.title) if playlist else "",
+                                        position=row["position"] if row and playlist else None)
+
+    def _cancel_history(self, db, task, attempt_id, skipped):
+        if not skipped and not db.execute("SELECT 1 FROM items WHERE task_id=?", (task.id,)).fetchone():
+            skipped = (None,)
+        for item in skipped:
+            write_history(db, self._history_item(task, item, attempt_id), "cancelled", error=ErrorCode.CANCELLED.value)
+        self._mark_partial(db, task, attempt_id)
+
+    @staticmethod
+    def _mark_partial(db, task, attempt_id):
+        if task.intent is not URLIntent.PLAYLIST:
+            return
+        states = {row[0] for row in db.execute("SELECT state FROM items WHERE task_id=?", (task.id,))}
+        if "completed" in states and len(states) > 1:
+            mark_partial(db, "queue", task.id, attempt_id)
 
     def finish(self, task: QueueTask, *, cancelled=False, error=None, interrupted=False) -> TaskState:
         with self._session(write=True) as db:
@@ -351,7 +389,10 @@ class QueueStore:
             if interrupted:
                 db.execute(f"UPDATE items SET state='interrupted' WHERE task_id=? AND state IN {_ACTIVE_SQL}", (task.id,))
             elif cancelled:
-                db.execute("UPDATE items SET state='cancelled' WHERE task_id=? AND state='queued'", (task.id,))
+                skipped = db.execute("SELECT * FROM items WHERE task_id=? AND state='queued'", (task.id,)).fetchall()
+                self._cancel_history(db, replace(task, title=row["title"]), task.attempt_id, skipped)
+                db.execute("UPDATE items SET state='cancelled',attempt_id=? WHERE task_id=? AND state='queued'",
+                           (task.attempt_id, task.id))
             states = {TaskState(item[0]) for item in db.execute("SELECT state FROM items WHERE task_id=?", (task.id,))}
             if interrupted or TaskState.INTERRUPTED in states:
                 following = TaskState.INTERRUPTED
@@ -367,11 +408,15 @@ class QueueStore:
             else:
                 raise QueueError("Etkin öğeler tamamlanmadan görev bitirilemez.")
             self._state(db, row, following, _error_code(error) if error else None)
+            if following is TaskState.FAILED and not states:
+                write_history(db, self._history_item(task, None, task.attempt_id), "failed", error=error)
+            self._mark_partial(db, task, task.attempt_id)
             return following
 
     def recover(self, token: CancellationToken) -> None:
         with self.runner():
             self.reconcile_owned(token)
+            HistoryService(self).reconcile_immediate_owned(token)
 
     def reconcile_owned(self, token: CancellationToken) -> None:
         """Reconcile only while the caller owns the OS execution lease."""
@@ -385,14 +430,16 @@ class QueueStore:
                                     AND t.attempt_id=p.attempt_id WHERE t.state='interrupted' AND i.state='interrupted'""").fetchall()
         for row in pending:
             token.check()
-            value = json.loads(row["proof"])
-            proof = PublicationProof(value["destination"], tuple(value["directory_identity"]),
-                                     tuple(value["file_stamp"]), value["sha256"])
+            proof = read_proof(row["proof"])
             if proof.matches(decode_policy(row["url"], row["policy"]).output_dir, token):
                 with self._session(write=True) as db:
+                    item = db.execute("SELECT * FROM items WHERE id=?", (row["item_id"],)).fetchone()
                     if db.execute("""UPDATE items SET state='completed',output=?,error=NULL
                                      WHERE id=? AND attempt_id=? AND state='interrupted'""",
                                   (proof.destination, row["item_id"], row["attempt_id"])).rowcount:
+                        task = self._task(self._row(db, row["task_id"]))
+                        write_history(db, self._history_item(task, item, row["attempt_id"]), "completed", proof=proof)
+                        self._mark_partial(db, task, row["attempt_id"])
                         db.execute("DELETE FROM publications WHERE item_id=? AND attempt_id=?", (row["item_id"], row["attempt_id"]))
         with self._session(write=True) as db:
             for row in db.execute("""SELECT * FROM tasks t WHERE state='interrupted'

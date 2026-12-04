@@ -25,6 +25,8 @@ and the [Phase 02 implementation report](../reports/PHASE_02_IMPLEMENTATION_REPO
 
 **Phase 04 addendum.** The desktop uses a SQLite download queue in application data. A serial scheduler reuses the existing analyzer and backend, preserves committed playlist children and reconciles interrupted publication against durable file evidence. See the [task state machine](DOWNLOAD_TASK_STATE_MACHINE.md) and the [Phase 04 report](../reports/PHASE_04_IMPLEMENTATION_REPORT.md).
 
+**Phase 05 addendum.** Queue and immediate downloads share a local, paged history in SQLite schema version 2. History retention is independent of queue entries and media files. Availability checks run on a worker and compare file metadata. Publication recovery retains stronger byte validation. See the [Phase 05 report](../reports/PHASE_05_IMPLEMENTATION_REPORT.md).
+
 ## Components and dependency direction
 
 `main.py:1-5` and the console entry in `pyproject.toml:19-20` both call

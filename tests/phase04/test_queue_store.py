@@ -34,8 +34,8 @@ def test_schema_initialization_and_transactional_failed_migration(store, monkeyp
     monkeypatch.setattr(queue_store, "_SCHEMA", original)
     assert store.snapshot() == ()
     with sqlite3.connect(store.path) as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 1
-        db.execute("PRAGMA user_version = 2")
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 2
+        db.execute("PRAGMA user_version = 3")
     before = store.path.read_bytes()
     with pytest.raises(QueueError, match="uyumlu değil"):
         store.snapshot()

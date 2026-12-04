@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from enum import Enum
+from pathlib import Path
 from threading import Lock
 from uuid import uuid4
 
@@ -17,6 +18,7 @@ from youtube_downloader.services.analyzer import MediaAnalyzer
 from youtube_downloader.services.dependency_repair import DependencyRepairService
 from youtube_downloader.services.downloader import YtDlpBackend
 from youtube_downloader.services.engine_config import EngineConfig
+from youtube_downloader.services.history import HistoryItem, HistoryPage, HistoryService
 from youtube_downloader.services.thumbnail import fetch_thumbnail
 
 
@@ -112,11 +114,33 @@ class AnalysisWorker(_OperationWorker):
 class DownloadWorker(_OperationWorker):
     def __init__(self, backend: YtDlpBackend, requests: list[DownloadRequest],
                  operation_id: str | None = None, token: CancellationToken | None = None,
-                 *, attempt: DownloadAttempt | None = None):
+                 *, attempt: DownloadAttempt | None = None, history: HistoryService | None = None,
+                 source_url: str = "", playlist_title: str = ""):
         super().__init__(OperationKind.DOWNLOAD, operation_id, token)
         self.backend = backend
         self.requests = tuple(requests)
         self.attempt = attempt
+        self.history, self.source_url = history, source_url
+        self.playlist_title = playlist_title
+        self.history_warning = ""
+        self.saved_results = 0
+
+    def _history_item(self, index: int) -> HistoryItem:
+        request = self.requests[index]
+        return HistoryItem.from_request("immediate", self.attempt.batch_id if self.attempt else self.operation_id,
+                                        request.recovery_key or str(index + 1), self.operation_id, "", request,
+                                        self.source_url, playlist_title=self.playlist_title,
+                                        position=self.attempt.items[index].position if self.attempt and self.playlist_title else None)
+
+    def _save_history(self, results: list[DownloadResult]) -> None:
+        if self.history is None:
+            return
+        for index in range(self.saved_results, len(results)):
+            try:
+                self.history.finish_immediate(self._history_item(index), results[index])
+            except Exception:
+                self.history_warning = "İndirme sonucu geçmişe yazılamadı. Yayımlanan dosyalar korundu."
+        self.saved_results = len(results)
 
     @staticmethod
     def _failed_result(exc: Exception) -> DownloadResult:
@@ -131,6 +155,8 @@ class DownloadWorker(_OperationWorker):
             return
         if error is not None:
             results.extend(self._failed_result(error) for _ in self.requests[len(results):])
+
+        self._save_history(results)
 
         summary = summarize_results(results)
         if summary.state is BatchState.COMPLETED:
@@ -152,7 +178,12 @@ class DownloadWorker(_OperationWorker):
                 except OSError:
                     pass
                 missing.append(path)
-            payload = DownloadAttemptResult(self.attempt, payload, tuple(missing))
+            if self.history and (summary.successes or self.attempt.committed_paths) and (summary.failures or summary.cancelled):
+                try:
+                    self.history.mark_immediate_partial(self.attempt.batch_id, self.operation_id)
+                except Exception:
+                    self.history_warning = "Oynatma listesi sonucu geçmişte güncellenemedi."
+            payload = DownloadAttemptResult(self.attempt, payload, tuple(missing), self.history_warning)
         self._settle(state, payload)
 
     @Slot()
@@ -177,8 +208,12 @@ class DownloadWorker(_OperationWorker):
                     if request.unavailable_reason:
                         result = DownloadResult(False, "Playlist öğesi", error_code=ErrorCode.VIDEO_UNAVAILABLE.value,
                                                 error_message=request.unavailable_reason)
-                    else:
+                    elif self.history is None:
                         result = self.backend.download(request, report, token=self.token)
+                    else:
+                        history_item = self._history_item(index)
+                        result = self.backend.download(request, report, token=self.token,
+                                                       before_publish=lambda proof: self.history.prepare_immediate(history_item, proof))
                     if not isinstance(result, DownloadResult):
                         raise TypeError("Download backend returned an invalid result")
                 except OperationCancelled as exc:
@@ -186,6 +221,7 @@ class DownloadWorker(_OperationWorker):
                 except Exception as exc:
                     result = self._failed_result(exc)
                 results.append(result)
+                self._save_history(results)
                 if result.error_code == ErrorCode.CANCELLED.value:
                     results.extend(self._failed_result(OperationCancelled()) for _ in self.requests[index + 1:])
                     break
@@ -258,3 +294,30 @@ class QueueWorker(_OperationWorker):
                  else OperationState.COMPLETED)
         self._settle(state, QueueOutcome(tasks, error, self.clear_input and not error and not self.token.cancelled,
                                         self.run_tasks))
+
+
+@dataclass(frozen=True, slots=True)
+class HistoryOutcome:
+    page: HistoryPage | None = None
+    target: Path | None = None
+    message: str = ""
+
+
+class HistoryWorker(_OperationWorker):
+    def __init__(self, command, operation_id, token):
+        super().__init__(OperationKind.DOWNLOAD, operation_id, token)
+        self.command = command
+
+    @Slot()
+    def run(self) -> None:
+        if not self._begin_run():
+            return
+        try:
+            self.token.check()
+            outcome = self.command(self.token)
+            self.token.check()
+            self._settle(OperationState.COMPLETED, outcome)
+        except OperationCancelled:
+            self._settle(OperationState.CANCELLED, HistoryOutcome())
+        except Exception as exc:
+            self._settle(OperationState.FAILED, HistoryOutcome(message=redact_technical_detail(exc)))
