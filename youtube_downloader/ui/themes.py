@@ -4,7 +4,10 @@ import sys
 from dataclasses import dataclass
 from string import Template
 
-from PySide6.QtGui import QColor, QFont, QFontDatabase, QPalette
+from PySide6.QtCore import QObject, Qt
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QGuiApplication, QPalette
+
+from youtube_downloader.services.settings import ThemeMode
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,6 +125,31 @@ def configure_application(app):
     font = QFont("Segoe UI") if sys.platform == "win32" else QFontDatabase.systemFont(QFontDatabase.SystemFont.GeneralFont)
     font.setPointSize(10)
     app.setFont(font)
+
+
+class ThemeController(QObject):
+    def __init__(self, window, apply, *, hints=None):
+        super().__init__(window)
+        self._hints = hints if hints is not None else QGuiApplication.styleHints()
+        self._apply = apply
+        self.mode = ThemeMode.SYSTEM
+        if changed := getattr(self._hints, "colorSchemeChanged", None):
+            changed.connect(self._system_changed)
+
+    def set_mode(self, mode: ThemeMode) -> None:
+        self.mode = mode
+        if mode is ThemeMode.SYSTEM:
+            scheme = getattr(self._hints, "colorScheme", lambda: Qt.ColorScheme.Unknown)()
+            self._system_changed(scheme)
+        else:
+            self._apply(mode.value)
+
+    def _system_changed(self, scheme):
+        if self.mode is ThemeMode.SYSTEM:
+            dark = scheme == Qt.ColorScheme.Dark or (
+                scheme == Qt.ColorScheme.Unknown and QGuiApplication.palette().color(QPalette.ColorRole.Window).lightness() < 128
+            )
+            self._apply("dark" if dark else "light")
 
 
 def apply_theme(window, name: str) -> Theme:

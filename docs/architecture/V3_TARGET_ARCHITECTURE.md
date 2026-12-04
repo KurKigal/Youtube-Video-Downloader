@@ -28,7 +28,7 @@ flowchart TD
     Components --> Update[UpdateService: validated versioned transactions]
     Tasks --> Repos[task / history repositories]
     Repos --> DB[SQLite single-writer boundary from Phase 04]
-    Control --> Settings[SettingsService from Phase 08]
+    Control --> Settings[SettingsStore in Phase 08]
     Models[core dataclasses / enums / errors] -.-> View
     Models -.-> Engine
     Models -.-> Tasks
@@ -54,10 +54,11 @@ existing main window; a general dependency-injection framework is unnecessary.
 | `services/queue_manager.py` | Legal state changes, scheduling, concurrency limits, shutdown coordination | Phase 04 only; avoid a competing scheduler in the view. |
 | `storage` | Tasks, attempts, artifacts, history and schema migrations | Add SQLite in Phase 04; Phase 05 adds history-facing queries. |
 | `ui` | View state, presentation, user decisions and Qt worker adapters | Phase 07 mounts each page once in `DesktopShell`. `MainWindow` coordinates request state and workers. `themes.py` holds the palette tokens and shared QSS. |
-| settings / notifications | Local settings and OS messages | Phases 08/09; no telemetry/backend. |
+| `services/settings.py` / notifications | Local settings and OS messages | Phase 08 uses typed `QSettings` and a desktop translation catalog. OS notifications belong to Phase 09. |
 
 The proposed `core/models/` and `errors/` directories are logical groupings, not
-mandatory packages while files remain small. Translation resources are Phase 08.
+mandatory packages while files remain small. Phase 08 keeps English and Turkish
+desktop translations in the UI layer. Stored task keys remain language-independent.
 Future modules are not placeholders to create now.
 
 ## Public interfaces
@@ -152,7 +153,10 @@ files. Security tradeoffs are in the ADR and security audit.
 ## Persistence and compatibility
 
 SQLite stores local tasks, attempts, child relationships, artifact records and
-history; settings can use a small dedicated local store when Phase 08 arrives.
+history. Phase 08 keeps preferences in the separate local `settings.ini`.
+The versioned desktop group validates defaults and geometry and preserves
+other groups. Reset removes preference keys only. Request defaults apply to
+new requests, with active and retry snapshots owned by their existing lifecycle.
 No credentials/raw upstream metadata blobs are needed. `DependencyService`'s
 existing `%LOCALAPPDATA%` / XDG-data convention is the initial discovery input.
 Keep V2 repaired components readable during migration, but do not migrate/delete

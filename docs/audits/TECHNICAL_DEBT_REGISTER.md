@@ -203,3 +203,8 @@ See the [Phase 03 implementation report](../reports/PHASE_03_IMPLEMENTATION_REPO
 
 - UI-001 adopts the Modern Utilitarian shell and session-only dark/light previews. Targeted Qt checks and native Windows captures cover navigation, focus, readable colors and compact layouts. Linux, screen-reader and system accessibility settings remain unverified. Phase 08 owns persistent appearance and localization.
 - ARCH-001 now has reusable pages and shared activity feedback. Component version probes and file-opening checks run in workers. MainWindow retains orchestration, the operation registry and request snapshots. See the [Phase 07 report](../reports/PHASE_07_IMPLEMENTATION_REPORT.md).
+
+## Phase 08 disposition
+
+- UI-001 now uses persistent theme and language preferences, a Turkish/English desktop catalog and Qt appearance detection. The selected modes apply while work continues. Windows layout and scope limits are recorded in the [Phase 08 report](../reports/PHASE_08_IMPLEMENTATION_REPORT.md).
+- Download defaults and geometry use a dedicated versioned INI group. Unsupported settings schemas remain intact and fall back to safe defaults. Queue, history and media retention keep their existing ownership.

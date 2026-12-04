@@ -4,6 +4,7 @@ from PySide6.QtWidgets import (
     QFrame, QHBoxLayout, QLabel, QLayout, QScrollArea, QStyle, QStyledItemDelegate, QStyleOptionViewItem,
     QVBoxLayout, QWidget,
 )
+from youtube_downloader.ui.localization import bind, labeled, m
 
 from youtube_downloader.ui.themes import THEMES
 
@@ -141,19 +142,19 @@ def action_group(*buttons):
 
 
 def page_title(text):
-    label = QLabel(text)
+    label = labeled(QLabel, text)
     label.setObjectName("PageTitle")
     return label
 
 
 def section_label(text):
-    label = QLabel(text)
+    label = labeled(QLabel, text)
     label.setObjectName("Section")
     return label
 
 
 def field_label(text):
-    label = QLabel(text)
+    label = labeled(QLabel, text)
     label.setObjectName("FieldLabel")
     return label
 
@@ -161,7 +162,7 @@ def field_label(text):
 def add_field(layout, text, widget):
     label = field_label(text)
     label.setBuddy(widget)
-    widget.setAccessibleName(text)
+    bind(widget, text, 'setAccessibleName')
     layout.addWidget(label)
     layout.addSpacing(4)
     layout.addWidget(widget)

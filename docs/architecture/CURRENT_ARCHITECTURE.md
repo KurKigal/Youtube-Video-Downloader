@@ -31,6 +31,8 @@ and the [Phase 02 implementation report](../reports/PHASE_02_IMPLEMENTATION_REPO
 
 **Phase 07 addendum.** `ui/shell.py` owns the five-page sidebar and shared activity display. The download form, component controls and session theme picker live in `ui/pages/`. The existing queue and history panels are mounted once as pages. `ui/themes.py` applies two palettes to shared QSS. `MainWindow` retains the operation registry, request construction and service routing. Component probes and output path checks run in workers. The scheduler, SQLite schema and artifact validation retain their existing ownership. See the [Phase 07 report](../reports/PHASE_07_IMPLEMENTATION_REPORT.md).
 
+**Phase 08 addendum.** `services/settings.py` validates typed desktop preferences in a versioned `QSettings` INI group. `MainWindow` applies changes to the new-request controls when idle and keeps existing queue and retry snapshots. `ui/localization.py` rerenders bound messages in Turkish or English without recreating views. `ui/themes.py` observes Qt system appearance for System mode. See the [Phase 08 report](../reports/PHASE_08_IMPLEMENTATION_REPORT.md).
+
 ## Components and dependency direction
 
 `main.py:1-5` and the console entry in `pyproject.toml:19-20` both call

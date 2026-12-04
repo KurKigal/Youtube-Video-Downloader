@@ -118,9 +118,9 @@ network work should be added by a design refresh.
 
 ## Themes, language and delivery gates
 
-Dark is the initial appearance. Phase 08 adds persistent appearance, system
-theme and English/Turkish translations while retaining the existing page and
-operation boundaries.
+System is the initial appearance for new installations. Phase 08 persists
+System, Dark and Light, and switches Turkish/English text in place while
+retaining the existing page and operation boundaries.
 
 The [Phase 07 report](../reports/PHASE_07_IMPLEMENTATION_REPORT.md) records
 Windows captures and keyboard, resizing and parity checks. Native Linux,

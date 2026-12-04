@@ -7,6 +7,7 @@ from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QHeaderView, QLabel, QPushButton,
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
+from youtube_downloader.ui.localization import bind, joined, labeled, legacy, m, table_item, table_text
 
 from youtube_downloader.ui.components import (
     STATUS_TONE, ActionLayout, TableIndicatorDelegate, action_group, field_label, page_title, scroll_content,
@@ -37,27 +38,27 @@ class EnginePage(QWidget):
         outer.setContentsMargins(0, 0, 0, 0)
         scroll, layout = scroll_content()
         outer.addWidget(scroll)
-        layout.addWidget(page_title("Motor ve bileşenler"))
+        layout.addWidget(page_title(m("Motor ve bileşenler")))
 
         mode = surface()
         options = QVBoxLayout(mode)
         options.setContentsMargins(12, 10, 12, 10)
         options.setSpacing(4)
-        options.addWidget(field_label("İndirme motoru"))
+        options.addWidget(field_label(m("İndirme motoru")))
         self.mode = section_label("")
         self.mode.setWordWrap(True)
         options.addWidget(self.mode)
-        self.standalone_option = QCheckBox("Uygun aktarımlarda bağımsız yt-dlp kullan")
+        self.standalone_option = labeled(QCheckBox, m("Uygun aktarımlarda bağımsız yt-dlp kullan"))
         self.standalone_option.setEnabled(False)
-        self.standalone_option.setToolTip("Diğer formatlar ve işlemler gömülü yt-dlp motorunu kullanır.")
+        bind(self.standalone_option, m("Diğer formatlar ve işlemler gömülü yt-dlp motorunu kullanır."), 'setToolTip')
         options.addWidget(self.standalone_option)
         self.standalone_option.toggled.connect(self._update_mode)
         self._update_mode()
         layout.addWidget(mode)
 
         self.table = QTableWidget(0, 4)
-        self.table.setAccessibleName("Bileşen sürümleri ve durumu")
-        self.table.setHorizontalHeaderLabels(["Bileşen", "Sürüm", "Kaynak", "Durum"])
+        bind(self.table, m("Bileşen sürümleri ve durumu"), 'setAccessibleName')
+        bind(self.table, [m("Bileşen"), m("Sürüm"), m("Kaynak"), m("Durum")], 'setHorizontalHeaderLabels')
         self.table.verticalHeader().hide()
         self.table.verticalHeader().setDefaultSectionSize(29)
         self.table.setAlternatingRowColors(True)
@@ -76,10 +77,10 @@ class EnginePage(QWidget):
 
         self.buttons = {}
         for key, caption in (
-            ("refresh", "Durumu yenile"), ("check-engine", "Güncellemeyi denetle"), ("yt-dlp", "yt-dlp kur / güncelle"),
-            ("FFmpeg", "FFmpeg / FFprobe kur / onar"), ("Deno", "Deno kur / onar"), ("rollback", "Önceki seçime dön"),
+            ("refresh", m("Durumu yenile")), ("check-engine", m("Güncellemeyi denetle")), ("yt-dlp", m("yt-dlp kur / güncelle")),
+            ("FFmpeg", m("FFmpeg / FFprobe kur / onar")), ("Deno", m("Deno kur / onar")), ("rollback", m("Önceki seçime dön")),
         ):
-            button = QPushButton(caption)
+            button = labeled(QPushButton, caption)
             button.clicked.connect(lambda _checked=False, action=key: self.action_requested.emit(action))
             self.buttons[key] = button
         toolbar = ActionLayout()
@@ -87,36 +88,36 @@ class EnginePage(QWidget):
         for keys in (("refresh", "check-engine"), ("yt-dlp", "FFmpeg", "Deno"), ("rollback",)):
             toolbar.addWidget(action_group(*(self.buttons[key] for key in keys)))
         layout.addLayout(toolbar)
-        self.message = QLabel("Bileşen durumu kontrol ediliyor…")
+        self.message = labeled(QLabel, m("Bileşen durumu kontrol ediliyor…"))
         self.message.setWordWrap(True)
         self.message.setObjectName("Muted")
         self.message.setTextFormat(Qt.TextFormat.PlainText)
         layout.addWidget(self.message)
 
     def _update_mode(self):
-        self.mode.setText("Bağımsız yt-dlp tercih ediliyor"
-                          if self.standalone_option.isChecked() else "Gömülü yt-dlp tercih ediliyor.")
+        bind(self.mode, m("Bağımsız yt-dlp tercih ediliyor")
+                          if self.standalone_option.isChecked() else m("Gömülü yt-dlp tercih ediliyor."))
 
     def set_admission(self, idle, *, standalone=False, repair=False, rollback=False):
         self.standalone_option.setEnabled(idle and standalone)
         for key, button in self.buttons.items():
             available = rollback if key == "rollback" else repair if key in {"yt-dlp", "FFmpeg", "Deno"} else True
             button.setEnabled(idle and available)
-        self.buttons["rollback"].setToolTip("Önceki doğrulanmış seçime dön. İlk kurulumda yönetilen bileşen seçimi kaldırılır."
-                                            if rollback else "Geri yüklenebilir bileşen seçimi yok")
+        bind(self.buttons["rollback"], m("Önceki doğrulanmış seçime dön. İlk kurulumda yönetilen bileşen seçimi kaldırılır.")
+                                            if rollback else m("Geri yüklenebilir bileşen seçimi yok"), 'setToolTip')
         for key in ("yt-dlp", "FFmpeg", "Deno"):
-            self.buttons[key].setToolTip("" if repair else "Bu platformda yönetilen kurulum kullanılamıyor")
+            bind(self.buttons[key], "" if repair else m("Bu platformda yönetilen kurulum kullanılamıyor"), 'setToolTip')
 
     def update_components(self, statuses):
         self.table.setRowCount(len(statuses))
         for row, status in enumerate(statuses):
-            health = "Hazır" if status.available else "Kullanılamıyor"
-            values = (status.name, _display_version(status.version), status.source or "—", health)
-            details = "\n".join(filter(None, (status.name, status.version, status.source, health, status.hint, status.path)))
+            health = m("Hazır") if status.available else m("Kullanılamıyor")
+            values = (legacy(status.name), _display_version(status.version), legacy(status.source) or "—", health)
+            details = joined("\n", (legacy(status.name), status.version, legacy(status.source), health, legacy(status.hint), status.path))
             for col, value in enumerate(values):
-                item = QTableWidgetItem(value)
-                item.setToolTip(details)
+                item = table_item(value)
+                table_text(item, details, tooltip=True)
                 self.table.setItem(row, col, item)
             tone = "success" if status.available else "warning" if status.required else "secondary"
             self.table.item(row, 3).setData(STATUS_TONE, tone)
-        self.message.setText("" if statuses else "Bileşen durumu alınamadı.")
+        bind(self.message, "" if statuses else m("Bileşen durumu alınamadı."))

@@ -14,6 +14,7 @@ from youtube_downloader.services.queue_store import QueueStore
 from youtube_downloader.ui.advanced_options import AdvancedOptionsPanel
 from youtube_downloader.ui.components import STATUS_TONE, TRANSFER_PERCENT
 from youtube_downloader.ui.history_panel import HistoryPanel
+from youtube_downloader.ui.localization import set_locale
 from youtube_downloader.ui.main_window import MainWindow
 from youtube_downloader.ui.pages.engine_page import EnginePage
 from youtube_downloader.ui.queue_panel import QueuePanel
@@ -25,6 +26,7 @@ from youtube_downloader.ui.workers import ComponentSnapshot, HistoryOutcome, Ope
 def app():
     app = QApplication.instance() or QApplication([])
     configure_application(app)
+    set_locale("tr")
     return app
 
 

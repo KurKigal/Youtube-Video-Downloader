@@ -6,18 +6,20 @@ from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QBoxLayout, QCheckBox, QComboBox, QFrame, QGridLayout, QHeaderView,
     QHBoxLayout, QLabel, QLineEdit, QPushButton, QSizePolicy, QTableWidget, QVBoxLayout, QWidget,
 )
+from youtube_downloader.ui.localization import bind, choice, labeled, m
 
-from youtube_downloader.core.models import AudioFormat, MediaType, VideoProfile
+from youtube_downloader.ui.options import AUDIO_CHOICES, MEDIA_CHOICES, VIDEO_CHOICES
 from youtube_downloader.ui.advanced_options import AdvancedOptionsPanel
 from youtube_downloader.ui.components import add_field, field_label, page_title, scroll_content, section_label, surface
 
 
 class ThumbnailLabel(QLabel):
-    def __init__(self, text: str = "Önizleme"):
-        super().__init__(text)
+    def __init__(self):
+        super().__init__()
+        bind(self, m("Önizleme"))
         self._source_pixmap: QPixmap | None = None
         self.setObjectName("Thumbnail")
-        self.setAccessibleName("Medya küçük resmi")
+        bind(self, m("Medya küçük resmi"), 'setAccessibleName')
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.setMinimumHeight(144)
         self.setMaximumHeight(224)
@@ -27,10 +29,11 @@ class ThumbnailLabel(QLabel):
         if not payload:
             self._source_pixmap = None
             self.clear()
-            self.setText("Önizleme")
+            bind(self, m("Önizleme"))
             return
         pixmap = QPixmap()
         if pixmap.loadFromData(payload):
+            bind(self, "")
             self._source_pixmap = pixmap
             self._render_pixmap()
         else:
@@ -75,23 +78,23 @@ class DownloadPage(QWidget):
         layout.setSpacing(0)
         self.scroll, outer = scroll_content()
         layout.addWidget(self.scroll)
-        outer.addWidget(page_title("Yeni indirme"))
+        outer.addWidget(page_title(m("Yeni indirme")))
         url_card = surface()
         url_layout = QHBoxLayout(url_card)
         url_layout.setContentsMargins(12, 12, 12, 12)
         url_layout.setSpacing(8)
         self.url_input = QLineEdit()
-        self.url_input.setPlaceholderText("YouTube video, Shorts veya playlist bağlantısını yapıştır…")
-        self.url_input.setAccessibleName("YouTube bağlantısı")
+        bind(self.url_input, m("YouTube video, Shorts veya playlist bağlantısını yapıştır…"), 'setPlaceholderText')
+        bind(self.url_input, m("YouTube bağlantısı"), 'setAccessibleName')
         self.url_input.setClearButtonEnabled(True)
         self.url_input.returnPressed.connect(self.analyze_requested)
-        self.analyze_button = QPushButton("Analiz Et")
+        self.analyze_button = labeled(QPushButton, m("Analiz Et"))
         self.analyze_button.setObjectName("Primary")
         self.analyze_button.setMinimumWidth(112)
         self.analyze_button.clicked.connect(self.analyze_requested)
         url_layout.addWidget(self.url_input, 1)
-        self.paste_button = QPushButton("Yapıştır")
-        self.paste_button.setToolTip("Panodaki bağlantıyı al")
+        self.paste_button = labeled(QPushButton, m("Yapıştır"))
+        bind(self.paste_button, m("Panodaki bağlantıyı al"), 'setToolTip')
         self.paste_button.clicked.connect(self._paste_url)
         url_layout.addWidget(self.paste_button)
         url_layout.addWidget(self.analyze_button)
@@ -114,12 +117,12 @@ class DownloadPage(QWidget):
         summary = QVBoxLayout()
         summary.setSpacing(6)
 
-        self.media_title = QLabel("Henüz bağlantı analiz edilmedi")
+        self.media_title = labeled(QLabel, m("Henüz bağlantı analiz edilmedi"))
         self.media_title.setObjectName("MediaTitle")
         self.media_title.setTextFormat(Qt.TextFormat.PlainText)
         self.media_title.setWordWrap(True)
         self.media_title.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.media_meta = QLabel("Bağlantıyı yapıştırıp Analiz Et'e bas.")
+        self.media_meta = labeled(QLabel, m("Bağlantıyı yapıştırıp Analiz Et'e bas."))
         self.media_meta.setObjectName("Muted")
         self.media_meta.setTextFormat(Qt.TextFormat.PlainText)
         self.media_meta.setWordWrap(True)
@@ -137,48 +140,43 @@ class DownloadPage(QWidget):
         options = QVBoxLayout(self.options_card)
         options.setContentsMargins(12, 12, 12, 12)
         options.setSpacing(0)
-        options.addWidget(section_label("İndirme ayarları"))
+        options.addWidget(section_label(m("İndirme ayarları")))
         options.addSpacing(6)
 
         self.media_type = QComboBox()
-        self.media_type.addItem("Video", MediaType.VIDEO)
-        self.media_type.addItem("Sadece ses", MediaType.AUDIO)
+        for label, value in MEDIA_CHOICES:
+            choice(self.media_type, label, value)
         self.media_type.currentIndexChanged.connect(lambda: self.options_changed.emit())
-        add_field(options, "Tür", self.media_type)
+        add_field(options, m("Tür"), self.media_type)
 
         self.quality_combo = QComboBox()
         self.quality_combo.setEnabled(False)
-        self.quality_label = add_field(options, "Kalite", self.quality_combo)
-        self.quality_fallback = QCheckBox("Alternatif kaliteye izin ver")
-        self.quality_fallback.setToolTip("Tam seçim yoksa aynı çözünürlük veya daha düşük kalite denenir. Gerçek kalite sonuçta gösterilir.")
+        self.quality_label = add_field(options, m("Kalite"), self.quality_combo)
+        self.quality_fallback = labeled(QCheckBox, m("Alternatif kaliteye izin ver"))
+        bind(self.quality_fallback, m("Tam seçim yoksa aynı çözünürlük veya daha düşük kalite denenir. Gerçek kalite sonuçta gösterilir."), 'setToolTip')
         self.quality_fallback.hide()
         options.addWidget(self.quality_fallback)
         self.quality_combo.currentIndexChanged.connect(lambda: self.quality_changed.emit())
 
         self.profile_combo = QComboBox()
-        self.profile_combo.addItem("Uyumlu MP4 · H.264/AAC çıktı", VideoProfile.COMPATIBLE_MP4)
-        self.profile_combo.addItem("En iyi kalite · kaynak codec'leri", VideoProfile.BEST_QUALITY)
-        self.profile_combo.addItem("Orijinale yakın · minimum müdahale", VideoProfile.ORIGINAL)
-        self.profile_label = add_field(options, "Video profili", self.profile_combo)
+        for label, value in VIDEO_CHOICES:
+            choice(self.profile_combo, label, value)
+        self.profile_label = add_field(options, m("Video profili"), self.profile_combo)
 
         self.audio_combo = QComboBox()
-        self.audio_combo.addItem("MP3", AudioFormat.MP3)
-        self.audio_combo.addItem("M4A", AudioFormat.M4A)
-        self.audio_combo.addItem("Opus", AudioFormat.OPUS)
-        self.audio_combo.addItem("FLAC", AudioFormat.FLAC)
-        self.audio_combo.addItem("WAV", AudioFormat.WAV)
-        self.audio_combo.addItem("En iyi ses · dönüştürme yok", AudioFormat.BEST)
-        self.audio_label = add_field(options, "Ses formatı", self.audio_combo)
+        for label, value in AUDIO_CHOICES:
+            choice(self.audio_combo, label, value)
+        self.audio_label = add_field(options, m("Ses formatı"), self.audio_combo)
         self.audio_combo.currentIndexChanged.connect(lambda: self.options_changed.emit())
 
         self.cookies_combo = QComboBox()
-        self.cookies_combo.addItem("Oturum kullanma", None)
-        self.cookies_combo.addItem("Chrome çerezleri", "chrome")
-        self.cookies_combo.addItem("Edge çerezleri", "edge")
-        self.cookies_combo.addItem("Firefox çerezleri", "firefox")
-        self.cookies_combo.addItem("Brave çerezleri", "brave")
+        choice(self.cookies_combo, m("Oturum kullanma"), None)
+        choice(self.cookies_combo, m("Chrome çerezleri"), "chrome")
+        choice(self.cookies_combo, m("Edge çerezleri"), "edge")
+        choice(self.cookies_combo, m("Firefox çerezleri"), "firefox")
+        choice(self.cookies_combo, m("Brave çerezleri"), "brave")
         self.cookies_combo.currentIndexChanged.connect(lambda: self.authentication_changed.emit())
-        add_field(options, "Oturum / kısıtlı videolar", self.cookies_combo)
+        add_field(options, m("Oturum / kısıtlı videolar"), self.cookies_combo)
         self.advanced_options = AdvancedOptionsPanel()
         self.advanced_options.changed.connect(self.estimate_changed)
         self.profile_combo.currentIndexChanged.connect(lambda: self.estimate_changed.emit())
@@ -190,24 +188,24 @@ class DownloadPage(QWidget):
         path_row = QHBoxLayout(self.footer)
         path_row.setContentsMargins(16, 8, 16, 8)
         path_row.setSpacing(8)
-        path_label = field_label("Kayıt konumu")
+        path_label = field_label(m("Kayıt konumu"))
         path_row.addWidget(path_label)
         self.path_display = QLineEdit(str(save_path))
         self.path_display.setReadOnly(True)
-        self.path_display.setAccessibleName("Kayıt konumu")
+        bind(self.path_display, m("Kayıt konumu"), 'setAccessibleName')
         path_label.setBuddy(self.path_display)
-        self.path_display.setToolTip(str(save_path))
-        browse = QPushButton("Klasör seç")
+        bind(self.path_display, str(save_path), 'setToolTip')
+        browse = labeled(QPushButton, m("Klasör seç"))
         browse.setMinimumWidth(96)
         browse.clicked.connect(self.folder_requested)
         path_row.addWidget(self.path_display, 1)
         path_row.addWidget(browse)
-        self.download_button = QPushButton("İndir")
+        self.download_button = labeled(QPushButton, m("İndir"))
         self.download_button.setObjectName("Primary")
         self.download_button.setMinimumWidth(76)
         self.download_button.setEnabled(False)
         self.download_button.clicked.connect(self.download_requested)
-        self.enqueue_button = QPushButton("Kuyruğa ekle")
+        self.enqueue_button = labeled(QPushButton, m("Kuyruğa ekle"))
         self.enqueue_button.setObjectName("Secondary")
         self.enqueue_button.setVisible(queue_available)
         self.enqueue_button.setEnabled(False)
@@ -227,13 +225,13 @@ class DownloadPage(QWidget):
         playlist_layout.setSpacing(8)
 
         playlist_header = QHBoxLayout()
-        self.playlist_title = section_label("Playlist")
+        self.playlist_title = section_label(m("Playlist"))
         playlist_header.addWidget(self.playlist_title)
         playlist_header.addStretch(1)
-        select_all = QPushButton("Tümünü seç")
+        select_all = labeled(QPushButton, m("Tümünü seç"))
         select_all.setObjectName("Ghost")
         select_all.clicked.connect(lambda: self.select_playlist.emit(True, "all"))
-        clear_all = QPushButton("Seçimi temizle")
+        clear_all = labeled(QPushButton, m("Seçimi temizle"))
         clear_all.setObjectName("Ghost")
         clear_all.clicked.connect(lambda: self.select_playlist.emit(False, "all"))
         playlist_header.addWidget(select_all)
@@ -242,24 +240,24 @@ class DownloadPage(QWidget):
 
         filters = QHBoxLayout()
         self.playlist_search = QLineEdit()
-        self.playlist_search.setAccessibleName("Oynatma listesinde ara")
-        self.playlist_search.setPlaceholderText("Başlık veya kanal ara")
+        bind(self.playlist_search, m("Oynatma listesinde ara"), 'setAccessibleName')
+        bind(self.playlist_search, m("Başlık veya kanal ara"), 'setPlaceholderText')
         filters.addWidget(self.playlist_search, 1)
         self.playlist_availability = QComboBox()
-        self.playlist_availability.setAccessibleName("Oynatma listesi erişim filtresi")
-        for label, state in (("Tüm öğeler", ""), ("Erişilebilir", "available"), ("Erişim bilinmiyor", "unknown"),
-                             ("İndirilemez", "blocked")):
-            self.playlist_availability.addItem(label, state)
+        bind(self.playlist_availability, m("Oynatma listesi erişim filtresi"), 'setAccessibleName')
+        for label, state in ((m("Tüm öğeler"), ""), (m("Erişilebilir"), "available"), (m("Erişim bilinmiyor"), "unknown"),
+                             (m("İndirilemez"), "blocked")):
+            choice(self.playlist_availability, label, state)
         filters.addWidget(self.playlist_availability)
         self.playlist_range = QLineEdit()
-        self.playlist_range.setAccessibleName("Oynatma listesi sıra aralığı")
-        self.playlist_range.setPlaceholderText("Sıra 2-8")
+        bind(self.playlist_range, m("Oynatma listesi sıra aralığı"), 'setAccessibleName')
+        bind(self.playlist_range, m("Sıra 2-8"), 'setPlaceholderText')
         self.playlist_range.setMaximumWidth(105)
         filters.addWidget(self.playlist_range)
         playlist_layout.addLayout(filters)
         selection = QHBoxLayout()
-        for label, mode in (("Yalnız görünenleri seç", "visible"), ("Erişilebilirleri seç", "available")):
-            button = QPushButton(label)
+        for label, mode in ((m("Yalnız görünenleri seç"), "visible"), (m("Erişilebilirleri seç"), "available")):
+            button = labeled(QPushButton, label)
             button.setObjectName("Ghost")
             button.clicked.connect(lambda _checked=False, scope=mode: self.select_playlist.emit(True, scope))
             selection.addWidget(button)
@@ -267,13 +265,13 @@ class DownloadPage(QWidget):
         playlist_layout.addLayout(selection)
 
         self.playlist_table = QTableWidget(0, 3)
-        self.playlist_table.setHorizontalHeaderLabels(["Seç", "Başlık", "Kanal"])
+        bind(self.playlist_table, [m("Seç"), m("Başlık"), m("Kanal")], 'setHorizontalHeaderLabels')
         self.playlist_table.horizontalHeader().setStretchLastSection(False)
         self.playlist_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         self.playlist_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         self.playlist_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Interactive)
         self.playlist_table.setColumnWidth(2, 112)
-        self.playlist_table.setAccessibleName("Oynatma listesi öğeleri")
+        bind(self.playlist_table, m("Oynatma listesi öğeleri"), 'setAccessibleName')
         self.playlist_table.verticalHeader().setVisible(False)
         self.playlist_table.setAlternatingRowColors(True)
         self.playlist_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -290,7 +288,7 @@ class DownloadPage(QWidget):
 
 
     def _paste_url(self):
-        self.url_input.setText(QApplication.clipboard().text().strip())
+        bind(self.url_input, QApplication.clipboard().text().strip())
         self.url_input.setFocus()
 
     def resizeEvent(self, event):  # noqa: N802 - Qt API name

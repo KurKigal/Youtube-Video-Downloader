@@ -76,6 +76,7 @@ Global constraints: retain PySide6, current source and functionality; local-firs
 - Deliverables: versioned settings, Qt translation workflow, OS-theme behavior and recoverable defaults.
 - Risks/rollback: bad settings prevent launch, translated labels used as identifiers. Use stable enum keys, validate/backup settings, fall back locally without discarding valid data.
 - Gate: complete messages in both languages, no layout truncation, valid defaults across schema upgrade and invalid/corrupt files.
+- Implementation evidence: [Phase 08 report](../reports/PHASE_08_IMPLEMENTATION_REPORT.md) covers the typed INI store, live locale and theme changes, restart, geometry and Windows captures.
 
 ## Phase 09 — Desktop Integration & Quality of Life
 

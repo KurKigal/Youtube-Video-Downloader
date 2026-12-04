@@ -6,13 +6,14 @@ from PySide6.QtWidgets import (
     QButtonGroup, QFrame, QHBoxLayout, QLabel, QProgressBar, QPushButton, QScrollArea,
     QSizePolicy, QStackedWidget, QToolButton, QVBoxLayout, QWidget,
 )
+from youtube_downloader.ui.localization import bind, labeled, m
 
 from youtube_downloader.ui.themes import apply_theme
 
 
 _NAVIGATION = (
-    ("download", "Yeni indirme"), ("queue", "İndirmeler"), ("history", "Geçmiş"),
-    ("engine", "Motor ve bileşenler"), ("settings", "Ayarlar"),
+    ("download", m("Yeni indirme")), ("queue", m("İndirmeler")), ("history", m("Geçmiş")),
+    ("engine", m("Motor ve bileşenler")), ("settings", m("Ayarlar")),
 )
 
 _ICON_LINES = {
@@ -57,7 +58,8 @@ class DesktopShell(QWidget):
         self.setObjectName("Workspace")
         self.pages = pages
         self.navigation = {}
-        self._readiness = "Motor kontrol edilmedi"
+        self._readiness = m("Motor kontrol edilmedi")
+        self._readiness_detail = None
         self._compact = False
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -73,9 +75,9 @@ class DesktopShell(QWidget):
         for key, caption in _NAVIGATION:
             button = QToolButton()
             button.setObjectName("Navigation")
-            button.setText(caption)
-            button.setAccessibleName(caption)
-            button.setToolTip(caption)
+            bind(button, caption)
+            bind(button, caption, 'setAccessibleName')
+            bind(button, caption, 'setToolTip')
             button.setCheckable(True)
             button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
             button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
@@ -115,13 +117,14 @@ class DesktopShell(QWidget):
 
     def set_readiness(self, text, state="", *, detail=None):
         self._readiness = text
+        self._readiness_detail = detail
         explanation = detail or text
-        self.readiness.setAccessibleName(explanation)
-        self.readiness.setToolTip(explanation)
-        self.readiness.setWhatsThis(explanation)
+        bind(self.readiness, explanation, 'setAccessibleName')
+        bind(self.readiness, explanation, 'setToolTip')
+        bind(self.readiness, explanation, 'setWhatsThis')
         self.readiness.setProperty("state", state)
         symbol = {"ready": "✓", "warning": "!"}.get(state, "·")
-        self.readiness.setText(symbol if self._compact else text)
+        bind(self.readiness, symbol if self._compact else text)
         self.readiness.style().unpolish(self.readiness)
         self.readiness.style().polish(self.readiness)
 
@@ -142,7 +145,10 @@ class DesktopShell(QWidget):
         self.sidebar.setMaximumWidth(52 if compact else 16777215)
         self.readiness.setAlignment(Qt.AlignmentFlag.AlignCenter if compact else Qt.AlignmentFlag.AlignLeft)
         self.readiness.setFocusPolicy(Qt.FocusPolicy.TabFocus if compact else Qt.FocusPolicy.NoFocus)
-        self.set_readiness(self._readiness, self.readiness.property("state"), detail=self.readiness.toolTip())
+        self.refresh_readiness()
+
+    def refresh_readiness(self):
+        self.set_readiness(self._readiness, self.readiness.property("state"), detail=self._readiness_detail)
 
 
 class ActivityPanel(QFrame):
@@ -154,12 +160,12 @@ class ActivityPanel(QFrame):
         layout.setSpacing(3)
         row = QHBoxLayout()
         row.setSpacing(8)
-        self.status_label = QLabel("Etkin işlem yok")
+        self.status_label = labeled(QLabel, m("Etkin işlem yok"))
         self.status_label.setObjectName("ActivityStatus")
         self.status_label.setWordWrap(True)
         row.addWidget(self.status_label, 1)
         self.progress = QProgressBar()
-        self.progress.setAccessibleName("Aktif işlem ilerlemesi")
+        bind(self.progress, m("Aktif işlem ilerlemesi"), 'setAccessibleName')
         self.progress.setTextVisible(False)
         self.progress.setRange(0, 100)
         self.progress.setValue(0)
@@ -172,11 +178,11 @@ class ActivityPanel(QFrame):
         self.metrics = QLabel()
         self.metrics.setObjectName("Muted")
         row.addWidget(self.metrics)
-        self.cancel_button = QPushButton("İptal")
+        self.cancel_button = labeled(QPushButton, m("İptal"))
         self.cancel_button.setObjectName("Danger")
         self.cancel_button.clicked.connect(cancel)
         row.addWidget(self.cancel_button)
-        self.details_button = QPushButton("Ayrıntılar")
+        self.details_button = labeled(QPushButton, m("Ayrıntılar"))
         self.details_button.setCheckable(True)
         self.details_button.hide()
         row.addWidget(self.details_button)
@@ -204,9 +210,9 @@ class ActivityPanel(QFrame):
         layout.addWidget(detail)
 
         retries = QHBoxLayout()
-        self.retry_failed_button = QPushButton("Başarısız öğeleri yeniden dene")
+        self.retry_failed_button = labeled(QPushButton, m("Başarısız öğeleri yeniden dene"))
         self.retry_failed_button.clicked.connect(retry_failed)
-        self.retry_cancelled_button = QPushButton("İptal edilen öğeleri yeniden dene")
+        self.retry_cancelled_button = labeled(QPushButton, m("İptal edilen öğeleri yeniden dene"))
         self.retry_cancelled_button.clicked.connect(retry_cancelled)
         for button in (self.retry_failed_button, self.retry_cancelled_button):
             button.hide()
@@ -215,21 +221,22 @@ class ActivityPanel(QFrame):
         layout.addLayout(retries)
 
     def set_detail(self, text=""):
-        self.progress_detail.setText(text)
+        bind(self.progress_detail, text)
         self.details_button.setVisible(bool(text))
         if not text:
             self.details_button.setChecked(False)
 
-    def set_status(self, text, tone="idle"):
-        self.status_label.setText(text)
+    def set_status(self, text, tone="idle", *, topic=None):
+        bind(self.status_label, text)
+        self.status_label.setProperty("topic", topic)
         if self.status_label.property("state") != tone:
             self.status_label.setProperty("state", tone)
             self.status_label.style().unpolish(self.status_label)
             self.status_label.style().polish(self.status_label)
 
     def set_item(self, text="", *, tooltip=""):
-        self.progress_item.setText(text)
-        self.progress_item.setToolTip(tooltip or text)
+        bind(self.progress_item, text)
+        bind(self.progress_item, tooltip or text, 'setToolTip')
         self.progress_item.setVisible(bool(text))
 
     def begin(self, text):
@@ -240,5 +247,5 @@ class ActivityPanel(QFrame):
 
     def clear_transfer(self):
         self.progress.setRange(0, 0)
-        self.progress_percent.clear()
-        self.metrics.clear()
+        bind(self.progress_percent, "")
+        bind(self.metrics, "")

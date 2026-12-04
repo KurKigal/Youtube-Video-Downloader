@@ -35,7 +35,7 @@ def test_playlist_filter_selection_size_and_frozen_request_settings(tmp_path, mo
         assert window.download_page.playlist_table.isRowHidden(0)
         window._set_playlist_checks(True, "visible")
         assert [entry.position for entry in window._selected_entries()] == [4, 8]
-        assert "2.0 KiB" in window.download_page.estimate.text() or "2.00 KiB" in window.download_page.estimate.text()
+        assert "2,0 KiB" in window.download_page.estimate.text()
 
         attempts = []
         monkeypatch.setattr(window, "_launch_download_attempt", lambda request, **_kwargs: attempts.append(request))

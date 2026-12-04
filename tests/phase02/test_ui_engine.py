@@ -170,7 +170,7 @@ def test_eng006_ui_separates_transfer_measurements_from_processing_and_item_prog
         item_index=2, item_count=3, total_is_estimate=True, speed="1 KiB/s", eta="00:03"))
     assert window.activity.progress_percent.text() == "Aktarım ~%100"
     assert "Öğe 2/3" in window.activity.progress_detail.text()
-    assert "Akış 1/2" in window.activity.progress_detail.text() and "~1.0 KiB" in window.activity.progress_detail.text()
+    assert "Akış 1/2" in window.activity.progress_detail.text() and "~1,0 KiB" in window.activity.progress_detail.text()
 
     window._download_progress(DownloadProgress("Akışlar birleştiriliyor", stage=ProgressStage.MERGING,
                                                item_index=2, item_count=3))

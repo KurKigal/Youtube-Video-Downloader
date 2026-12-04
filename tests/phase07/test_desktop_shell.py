@@ -96,7 +96,7 @@ def test_compact_navigation_keyboard_theme_and_form_survives(desktop):
         window.shell.navigation[key].click()
         assert window.shell.current_page == key
         if key == "settings":
-            window.settings_page.theme.setCurrentIndex(1)
+            window.settings_page.theme.setCurrentIndex(window.settings_page.theme.findData("light"))
     pump(app, lambda: window._active_operation is None)
     assert window.palette().color(QPalette.ColorRole.Window).name() == THEMES["light"].background.lower()
     assert download.url_input.text() == VIDEO and download.advanced_options.rate.value() == 444
@@ -128,7 +128,7 @@ def test_navigation_during_analysis_preserves_registry_and_deferred_history(desk
         window.shell.navigate("engine")
         assert not window.engine_page.buttons["check-engine"].isEnabled()
         window.shell.navigate("settings")
-        window.settings_page.theme.setCurrentIndex(1)
+        window.settings_page.theme.setCurrentIndex(window.settings_page.theme.findData("light"))
         window.shell.navigate("history")
         assert "etkin işlem" in window.history_panel.message.text()
         assert window._active_operation is active and not active.token.cancelled
