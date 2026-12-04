@@ -82,10 +82,11 @@ Global constraints: retain PySide6, current source and functionality; local-firs
 
 - Objective/scope: optional clipboard detection, URL drag/drop, shortcuts, optional tray, desktop notifications, privacy-preserving local diagnostics/logging.
 - Exclusions: clipboard surveillance by default, telemetry upload, mandatory tray service or background auto-download.
-- Dependencies/modules: 07/08 UI/settings and 01 shutdown; proposed notification_service and desktop adapters.
+- Dependencies/modules: Phase 07/08 UI and settings, the Phase 01 operation registry and shutdown path, the Qt desktop adapter and local diagnostics service.
 - Deliverables: explicit opt-in integrations, bounded/redacted rotating logs and clear exit/tray semantics.
 - Risks/rollback: private clipboard capture, forgotten background tasks and platform notification failure. Disable independent integrations via settings; preserve task lifecycle and normal exit.
 - Gate: disabled integrations perform no monitoring; no cookie/token leakage, no unsolicited upload; close/quit distinction verified.
+- Implementation evidence is recorded in the [Phase 09 report](../reports/PHASE_09_IMPLEMENTATION_REPORT.md), including Windows tray smoke and the remaining native desktop checks.
 
 ## Phase 10 — Full QA & Security Audit
 
@@ -95,6 +96,7 @@ Global constraints: retain PySide6, current source and functionality; local-firs
 - Deliverables: supported-platform matrix, reproducible test artifacts, fault injection, threat/third-party review and unresolved-risk disposition.
 - Risks/rollback: false confidence from mocks or missing platform coverage. Keep native gates independent; security fix rollback must not restore unmitigated data-loss behavior without explicit containment.
 - Gate: confirmed criticals resolved; measured cancellation/shutdown/DB recovery and bounded resources; no release-blocking license/security issue unresolved.
+- The [Phase 09 handoff](../reports/PHASE_09_IMPLEMENTATION_REPORT.md#phase-10-handoff) carries forward the outstanding platform, storage, live media and Phase 03 connected regression checks.
 
 ## Phase 11 — Build, Release & Distribution
 

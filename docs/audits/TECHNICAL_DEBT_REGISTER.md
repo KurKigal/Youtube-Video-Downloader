@@ -208,3 +208,9 @@ See the [Phase 03 implementation report](../reports/PHASE_03_IMPLEMENTATION_REPO
 
 - UI-001 now uses persistent theme and language preferences, a Turkish/English desktop catalog and Qt appearance detection. The selected modes apply while work continues. Windows layout and scope limits are recorded in the [Phase 08 report](../reports/PHASE_08_IMPLEMENTATION_REPORT.md).
 - Download defaults and geometry use a dedicated versioned INI group. Unsupported settings schemas remain intact and fall back to safe defaults. Queue, history and media retention keep their existing ownership.
+
+## Phase 09 disposition
+
+- SEC-003 is addressed for Phase 09 logs and copied diagnostics. Logs accept operation names, lifecycle events and classified codes. The summary uses allowlisted fields and version tokens. Activity details still use the existing local presentation and redaction policy. Phase 10 retains the wider error-surface review.
+- STAB-002 covers hiding with work in flight, restoring after tray loss and explicit exit through the operation registry. Targeted Qt cases cover active work and a Windows session verifies idle hide, restore and exit.
+- UI-001 adds an opt-in clipboard and tray policy, validated desktop input, app-local keyboard actions and bilingual aggregate notifications. Native toast display, cross-app drag and drop, and Linux desktop coverage remain open. See the [Phase 09 report](../reports/PHASE_09_IMPLEMENTATION_REPORT.md).

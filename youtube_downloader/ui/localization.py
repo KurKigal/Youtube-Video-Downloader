@@ -20,6 +20,7 @@ _SINGULAR = {
     "{0} video indirme sırasına alındı": "{0} video queued",
     "{0} örnek isteği · her öğenin kalitesi indirmede belirlenir": "{0} sample request · quality is decided for each download",
     "{0} öğe iptal edildi": "{0} item canceled",
+    "{0} dosya doğrulandı ve kaydedildi.": "{0} file verified and saved.",
     "İptal edilmeden önce {0} dosya tamamlandı": "{0} file completed before cancellation",
     "Önceden kaydedilen {0} dosya artık bulunamıyor veya doğrulanamıyor: {1}": "{0} previously saved file is now missing or could not be verified: {1}",
     "• … ve {0} hata daha": "• … and {0} more error",

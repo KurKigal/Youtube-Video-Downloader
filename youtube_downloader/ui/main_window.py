@@ -4,28 +4,31 @@ import os
 from dataclasses import asdict, dataclass, replace
 from math import isfinite
 from pathlib import Path
+from platform import python_version, system
 from uuid import uuid4
 
-from PySide6.QtCore import QEvent, QRect, Qt, QThread, QTimer, QUrl, Signal, Slot
+from PySide6.QtCore import QEvent, QRect, Qt, QThread, QTimer, QUrl, Signal, Slot, qVersion
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QApplication, QFileDialog, QMainWindow, QMessageBox, QStyle, QTableWidgetItem
 from youtube_downloader.ui.localization import (
     bind, choice, joined, legacy, m, measure, rate_text, refresh_text, render, set_locale, source_text, table_item, table_text, tr,
 )
 
+from youtube_downloader import __version__
 from youtube_downloader.core.batch import AttemptKind, DownloadAttempt, DownloadAttemptResult, DownloadBatch
 from youtube_downloader.core.download_queue import QueueAddition, QueueEntry, TaskState
 from youtube_downloader.core.errors import ErrorCode, classify_error, redact_technical_detail
 from youtube_downloader.core.operation import CancellationToken
 from youtube_downloader.core.results import BatchState, summarize_results
 from youtube_downloader.core.models import (
-    AudioFormat, CapabilityEvidence, DownloadRequest, EntryAvailability, MediaType, ProgressStage,
+    AudioFormat, CapabilityEvidence, DownloadRequest, DownloadResult, EntryAvailability, MediaType, ProgressStage,
     QualityIntent, QualityOption, VideoProfile,
 )
 from youtube_downloader.core.urls import normalize_youtube_url
 from youtube_downloader.services.analyzer import MediaAnalyzer
 from youtube_downloader.services.capacity import estimate_transfer
 from youtube_downloader.services.dependencies import DependencyService
+from youtube_downloader.services.diagnostics import Diagnostics, public_version
 from youtube_downloader.services.component_manager import ManagedComponentService
 from youtube_downloader.services.downloader import YtDlpBackend
 from youtube_downloader.services.engine_config import EngineConfig
@@ -36,6 +39,7 @@ from youtube_downloader.services.settings import (
     EnginePreference, Preferences, SettingsError, SettingsStore, ThemeMode, default_output_directory, validated,
 )
 from youtube_downloader.ui.options import quality_text
+from youtube_downloader.ui.desktop import DesktopIntegration, dropped_links, supported_links
 from youtube_downloader.ui.queue_panel import QueuePanel
 from youtube_downloader.ui.history_panel import HistoryPanel
 from youtube_downloader.ui.pages.download_page import DownloadPage
@@ -82,11 +86,13 @@ class MainWindow(QMainWindow):
         self.history = HistoryService(queue_store) if queue_store is not None else None
         self.history_panel: HistoryPanel | None = None
         self.analysis = None
+        self._analyzed_input: str | None = None
         self._analysis_config = EngineConfig()
         self._download_batch: DownloadBatch | None = None
         self._active_operation: ActiveOperation | None = None
         self._last_operation_outcome: OperationOutcome | None = None
         self._closing = False
+        self._exit_requested = False
         self._close_prompt_open = False
         self._pending_presentation: OperationOutcome | None = None
         self._startup_repair_prompt_shown = False
@@ -94,6 +100,7 @@ class MainWindow(QMainWindow):
         self._dependency_statuses = {}
         self._can_rollback = False
         self.settings_store = settings_store
+        self.diagnostics = Diagnostics(settings_store.path.parent / "logs") if settings_store else None
         self.preferences = (settings_store.load() if settings_store else
                             Preferences(default_output_directory(), theme=ThemeMode.DARK))
         self.save_path = self.preferences.output_path
@@ -106,6 +113,8 @@ class MainWindow(QMainWindow):
         self._geometry_timer.timeout.connect(self._save_geometry)
 
         self._build_ui()
+        self.desktop = DesktopIntegration(self)
+        self.desktop.set_preferences(self.preferences)
         self._sync_operation_controls()
         QApplication.instance().installEventFilter(self)
 
@@ -123,6 +132,7 @@ class MainWindow(QMainWindow):
         download.download_requested.connect(self.start_download)
         download.enqueue_requested.connect(lambda: self._queue_action("selection"))
         download.folder_requested.connect(self.choose_folder)
+        download.url_input.textChanged.connect(self._link_edited)
         download.options_changed.connect(self._sync_option_visibility)
         download.quality_changed.connect(self._quality_changed)
         download.estimate_changed.connect(self._update_size_estimate)
@@ -145,6 +155,11 @@ class MainWindow(QMainWindow):
         self.settings_page.preference_changed.connect(self._save_preference)
         self.settings_page.folder_requested.connect(self._choose_default_directory)
         self.settings_page.reset_requested.connect(self._reset_preferences)
+        self.settings_page.open_logs_requested.connect(self._open_logs)
+        self.settings_page.copy_diagnostics_requested.connect(self._copy_diagnostics)
+        self.settings_page.clear_logs_requested.connect(self._clear_logs)
+        for action in self.settings_page.log_actions:
+            action.setEnabled(self.diagnostics is not None)
         self.engine_page.standalone_option.clicked.connect(lambda checked: self._save_preference(
             "engine", EnginePreference.STANDALONE if checked else EnginePreference.EMBEDDED,
         ))
@@ -172,6 +187,7 @@ class MainWindow(QMainWindow):
             self.shell.refresh_readiness()
         if preferences.theme is not previous.theme:
             self.theme_controller.set_mode(preferences.theme)
+        self.desktop.set_preferences(preferences)
         self._pending_defaults.update(key for key in _DOWNLOAD_DEFAULTS if reset or getattr(previous, key) != getattr(preferences, key))
         self._sync_operation_controls()
         self.settings_page.feedback(m("Varsayılan ayarlar geri yüklendi.") if reset else "")
@@ -254,6 +270,98 @@ class MainWindow(QMainWindow):
         if self._history_pending and not self._can_start_operation():
             bind(self.history_panel.message, m("Geçmiş etkin işlem tamamlandığında yenilenecek."))
         self._refresh_visible_history()
+
+    def accept_desktop_links(self, links: tuple[str, ...]) -> bool:
+        if not self._can_start_operation():
+            return False
+        if not links:
+            self.activity.set_item(m("Panoda desteklenen bir YouTube bağlantısı yok."))
+            return False
+        if len(links) > 1:
+            panel = self.queue_panel
+            if panel is None:
+                self.activity.set_item(m("Bu pencerede indirme kuyruğu kullanılamıyor."))
+                return False
+            panel.input.setPlainText("\n".join(filter(None, (panel.input.toPlainText().rstrip(), *links))))
+            self.shell.navigate("queue")
+            bind(panel.message, m("Bağlantılar hazır. Kuyruğa eklemek için Bağlantıları ekle’ye basın."))
+            panel.input.setFocus()
+            return True
+
+        field = self.download_page.url_input
+        previous = field.text().strip()
+        if previous and supported_links(previous) != links:
+            choice = QMessageBox.question(
+                self, tr("Bağlantıyı değiştir"), tr("Düzenlenen bağlantı yeni bağlantıyla değiştirilsin mi?"),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No,
+            )
+            if choice != QMessageBox.StandardButton.Yes or not self._can_start_operation():
+                return False
+        if self.analysis and self._analyzed_input is None and (analyzed := supported_links(self.analysis.source_url)):
+            self._analyzed_input = analyzed[0]
+        self.shell.navigate("download")
+        field.setText(links[0])
+        field.setFocus()
+        return True
+
+    def dragEnterEvent(self, event) -> None:  # noqa: N802
+        if self._can_start_operation() and dropped_links(event.mimeData()):
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.accept()
+        else:
+            event.ignore()
+
+    def dropEvent(self, event) -> None:  # noqa: N802
+        links = dropped_links(event.mimeData()) if self._can_start_operation() else ()
+        if links and self.accept_desktop_links(links):
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.accept()
+        else:
+            event.ignore()
+
+    def _open_logs(self) -> None:
+        if self.diagnostics is None:
+            return
+        try:
+            path = self.diagnostics.prepare_directory()
+            if QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
+                return
+        except (OSError, ValueError):
+            pass
+        self.settings_page.feedback(m("Günlük klasörü açılamadı."))
+
+    def _copy_diagnostics(self) -> None:
+        if self.diagnostics is None:
+            return
+        labels = ("yt-dlp", "yt-dlp-ejs", "FFmpeg", "FFprobe", "Deno", "Bağımsız yt-dlp", "Bağımsız EJS")
+        platform_name = system()
+        engine = m("Bağımsız yt-dlp") if self.engine_page.standalone_option.isChecked() else m("Gömülü yt-dlp")
+        lines = [f"YouTube Downloader {__version__}", m("Platform: {0}", platform_name if platform_name in {"Windows", "Linux", "Darwin"} else "—"),
+                 f"Python {python_version()} · Qt {qVersion()}", m("Motor: {0}", engine)]
+        for name in labels:
+            if (status := self._dependency_statuses.get(name)) is not None:
+                lines.append(m("{0} · {1} · {2}", legacy(name), public_version(status.version),
+                               m("Hazır") if status.available else m("Kullanılamıyor")))
+        if errors := self.diagnostics.recent_errors:
+            lines.append(m("Son hata kodları: {0}", ", ".join(errors)))
+        self.desktop.copy_text(render(joined("\n", lines)))
+        self.settings_page.feedback(m("Temizlenmiş tanılama özeti kopyalandı."))
+
+    def _clear_logs(self) -> None:
+        if self.diagnostics is None:
+            return
+        choice = QMessageBox.question(
+            self, tr("Uygulama günlüklerini temizle"), tr("Yalnızca bu uygulamanın günlükleri silinsin mi?"),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No,
+        )
+        if choice != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            self.diagnostics.clear()
+        except (OSError, ValueError):
+            self.settings_page.feedback(m("Günlükler temizlenemedi."))
+        else:
+            self.settings_page.feedback(m("Uygulama günlükleri temizlendi."))
 
     def _apply_initial_window_size(self) -> None:
         screens = QApplication.screens()
@@ -408,6 +516,8 @@ class MainWindow(QMainWindow):
             return False
         active = ActiveOperation(uuid4().hex, kind, CancellationToken())
         self._active_operation = active
+        if self.diagnostics:
+            self.diagnostics.record(kind.value, "started")
         self._sync_operation_controls()
         try:
             thread = QThread(self)
@@ -495,6 +605,8 @@ class MainWindow(QMainWindow):
         if active.thread is not None:
             active.thread.deleteLater()
         self._last_operation_outcome = outcome
+        if self.diagnostics:
+            self.diagnostics.record(outcome.kind.value, outcome.state.value, self._diagnostic_error(outcome))
         self._sync_operation_controls()
         self.operation_settled.emit(outcome)
         if self._active_operation is not None or self._last_operation_outcome is not outcome:
@@ -506,6 +618,22 @@ class MainWindow(QMainWindow):
             self._pending_presentation = outcome
         else:
             self._present_operation_outcome(outcome)
+
+    @staticmethod
+    def _diagnostic_error(outcome: OperationOutcome) -> ErrorCode | None:
+        if outcome.error is not None:
+            return classify_error(outcome.error).code
+        if outcome.state is not OperationState.FAILED:
+            return None
+        results = outcome.payload.results if isinstance(outcome.payload, DownloadAttemptResult) else outcome.payload
+        if isinstance(results, tuple):
+            for item in results:
+                if isinstance(item, DownloadResult) and not item.success and item.error_code != ErrorCode.CANCELLED.value:
+                    try:
+                        return ErrorCode(item.error_code)
+                    except ValueError:
+                        continue
+        return ErrorCode.UNKNOWN
 
     def _present_operation_outcome(self, outcome: OperationOutcome) -> None:
         try:
@@ -570,6 +698,7 @@ class MainWindow(QMainWindow):
                     bind(self.queue_panel.message, m("Dosya veya klasör açılamadı."))
                     self.activity.set_status(m("Dosya veya klasör açılamadı"), "warning")
                 if payload.ran_tasks:
+                    self.desktop.notify_outcome(outcome)
                     self.activity.progress.setRange(0, 100)
                     self.activity.progress.setValue(0)
                     bind(self.activity.progress_percent, "")
@@ -582,12 +711,14 @@ class MainWindow(QMainWindow):
                     batch = self._download_batch
                     if (batch is not None and batch.batch_id == completed.attempt.batch_id
                             and batch.revision == completed.attempt.revision + 1):
+                        self.desktop.notify_outcome(outcome)
                         self._download_finished(list(batch.results), missing_committed=completed.missing_committed)
                         if completed.history_warning:
                             detail = source_text(self.activity.progress_detail) or self.activity.progress_detail.text()
                             self.activity.set_detail(joined("\n", (detail, legacy(completed.history_warning))))
                         self._refresh_visible_history(changed=True)
                 elif outcome.error is not None:
+                    self.desktop.notify_outcome(outcome)
                     error = classify_error(outcome.error)
                     self.activity.set_status(m("İndirme başarısız"), "error")
                     self.activity.progress.setRange(0, 100)
@@ -596,6 +727,7 @@ class MainWindow(QMainWindow):
                     self.activity.set_item(legacy(error.user_message))
                     self.activity.set_detail(error.technical_message)
                 else:
+                    self.desktop.notify_outcome(outcome)
                     self._download_finished(list(outcome.payload or ()))
             elif outcome.state is OperationState.CANCELLED:
                 self._retry_action_after_repair = None
@@ -639,7 +771,7 @@ class MainWindow(QMainWindow):
             self._start_dependency_repair({action})
 
     def maybe_offer_dependency_repair(self) -> None:
-        if not self._can_start_operation() or self._startup_repair_prompt_shown or os.name != "nt":
+        if not self._can_start_operation() or self._startup_repair_prompt_shown or os.name != "nt" or self.desktop.hidden:
             return
         self._startup_repair_prompt_shown = True
         missing = self._missing_runtime_components()
@@ -742,7 +874,7 @@ class MainWindow(QMainWindow):
             self._retry_action_after_repair = None
             if retry is not None:
                 self._schedule_retry(retry, 150)
-            elif not missing:
+            elif not missing and not self.desktop.hidden:
                 QMessageBox.information(self, render(m("Bileşenler hazır")), render(m("Gerekli sistem bileşenleri başarıyla kuruldu ve doğrulandı.")))
             return
 
@@ -750,6 +882,8 @@ class MainWindow(QMainWindow):
         self.activity.set_status(m("Bileşen kurulumu tamamlanamadı"), "error")
         self.activity.set_item(m("Bazı bileşenler kurulamadı"))
         self.activity.set_detail(", ".join(result.failed))
+        if self.desktop.hidden:
+            return
         box = QMessageBox(self)
         box.setIcon(QMessageBox.Icon.Warning)
         bind(box, m("Kurulum tamamlanamadı"), 'setWindowTitle')
@@ -766,6 +900,9 @@ class MainWindow(QMainWindow):
         self.activity.cancel_button.setEnabled(False)
         self.shell.set_readiness(m("Motor durumunu yenileyin"), "warning")
         self.activity.set_status(m("Bileşen kurulumu başarısız"), "error")
+        if self.desktop.hidden:
+            self.activity.set_detail(redact_technical_detail(exc))
+            return
         box = QMessageBox(self)
         box.setIcon(QMessageBox.Icon.Critical)
         bind(box, m("Kurulum hatası"), 'setWindowTitle')
@@ -865,16 +1002,28 @@ class MainWindow(QMainWindow):
             bind(self.download_page.path_display, str(self.save_path), 'setToolTip')
 
     def _analysis_auth_matches(self) -> bool:
-        return (self.analysis is not None and self.download_page.cookies_combo.currentData() == self._analysis_config.browser_cookies
+        return (self.analysis is not None and self._analysis_link_matches()
+                and self.download_page.cookies_combo.currentData() == self._analysis_config.browser_cookies
                 and self.engine_page.standalone_option.isChecked() == self._analysis_config.prefer_standalone)
+
+    def _analysis_link_matches(self) -> bool:
+        return (self._analyzed_input is None or
+                supported_links(self.download_page.url_input.text()) == (self._analyzed_input,))
+
+    def _link_edited(self) -> None:
+        if self.analysis is not None and self._can_start_operation():
+            self._authentication_changed()
 
     def _authentication_changed(self) -> None:
         self._sync_operation_controls()
         if self.analysis is not None and self._can_start_operation():
-            if not self._analysis_auth_matches():
+            if not self._analysis_link_matches():
+                self.activity.set_status(m("Bağlantı değişti"), "warning", topic="analysis_link")
+                self.activity.set_detail(m("İndirmeden önce yeni bağlantıyı analiz edin."))
+            elif not self._analysis_auth_matches():
                 self.activity.set_status(m("Motor veya oturum seçimi değişti"), "warning", topic="analysis_auth")
                 self.activity.set_detail(m("İndirmeden önce bağlantıyı yeni ayarlarla analiz edin."))
-            elif self.activity.status_label.property("topic") == "analysis_auth":
+            elif self.activity.status_label.property("topic") in {"analysis_link", "analysis_auth"}:
                 self.activity.set_status(m("Analiz tamamlandı"), "success")
                 self.activity.set_detail()
 
@@ -895,6 +1044,7 @@ class MainWindow(QMainWindow):
             return
 
         self.analysis = None
+        self._analyzed_input = url
         self._analysis_config = config
         self.download_page.advanced_options.set_tracks(())
         self.download_page.advanced_options.set_thumbnail_available(True)
@@ -999,6 +1149,9 @@ class MainWindow(QMainWindow):
         self.activity.set_status(m("Analiz başarısız"), "error")
         self.activity.set_item(legacy(classified.user_message))
         self.activity.set_detail()
+        if self.desktop.hidden:
+            self.activity.set_detail(classified.technical_message[:5000])
+            return
 
         if classified.code is ErrorCode.JS_RUNTIME and os.name == "nt":
             self._ask_dependency_repair(
@@ -1330,7 +1483,8 @@ class MainWindow(QMainWindow):
                 message = m('{0} video başarıyla indirildi.', len(successes))
             if quality_details:
                 message = joined("\n\n", (message, quality_details))
-            QMessageBox.information(self, render(m("İndirme tamamlandı")), render(message))
+            if not self.desktop.hidden:
+                QMessageBox.information(self, render(m("İndirme tamamlandı")), render(message))
             return
 
         if summary.state is BatchState.PARTIAL:
@@ -1352,6 +1506,9 @@ class MainWindow(QMainWindow):
             self.activity.set_item(legacy(failures[0].error_message) or m("İndirme tamamlanamadı"))
 
         self.activity.set_detail(quality_details)
+        if self.desktop.hidden:
+            self.activity.set_detail(joined("\n", (quality_details, *(legacy(item.error_message) for item in failures[:8]))))
+            return
         repairable = next(
             (
                 item for item in failures
@@ -1424,9 +1581,11 @@ class MainWindow(QMainWindow):
 
     def cancel_download(self) -> None:
         active = self._active_operation
-        if active is None or active.terminal is not None:
+        if active is None or active.terminal is not None or active.token.cancelled or self._closing:
             return
         active.token.cancel()
+        if self.diagnostics:
+            self.diagnostics.record(active.kind.value, "cancel_requested")
         self._sync_operation_controls()
         self.activity.set_status(m("İptal ediliyor…"), "warning")
         self.activity.clear_transfer()
@@ -1442,12 +1601,30 @@ class MainWindow(QMainWindow):
         )
         return answer == QMessageBox.StandardButton.Yes
 
+    def request_exit(self) -> None:
+        if self._closing or self._close_prompt_open:
+            return
+        self._exit_requested = True
+        if self.desktop.hidden:
+            self.desktop.restore()
+        if not self.close() and not self._closing:
+            self._exit_requested = False
+
+    def _accept_close(self, event) -> None:
+        self._closing = True
+        self._sync_operation_controls()
+        self._save_geometry()
+        self.desktop.shutdown()
+        event.accept()
+
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt API name
-        if self._active_operation is None and not self._close_prompt_open:
-            self._closing = True
-            self._sync_operation_controls()
+        if not (self._exit_requested or self._closing or self._close_prompt_open) and self.desktop.can_hide():
             self._save_geometry()
-            event.accept()
+            self.desktop.hide_window()
+            event.ignore()
+            return
+        if self._active_operation is None and not self._close_prompt_open:
+            self._accept_close(event)
             return
         event.ignore()
         if self._close_prompt_open:
@@ -1472,11 +1649,13 @@ class MainWindow(QMainWindow):
             self._pending_presentation = None
         active = self._active_operation  # the modal confirmation may have processed completion
         if active is None:
-            self._sync_operation_controls()
-            self._save_geometry()
-            event.accept()
+            self._accept_close(event)
             return
-        active.token.cancel()
+        self.desktop.set_clipboard_enabled(False)
+        if not active.token.cancelled:
+            active.token.cancel()
+            if self.diagnostics:
+                self.diagnostics.record(active.kind.value, "cancel_requested")
         self._sync_operation_controls()
         self.activity.set_status(m("Kapatılıyor…"), "warning")
         self.activity.clear_transfer()
@@ -1484,8 +1663,9 @@ class MainWindow(QMainWindow):
 
     def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt API name
         if (watched is QApplication.instance() and event.type() == QEvent.Type.Quit
-                and (self._active_operation is not None or self._close_prompt_open)):
-            self.close()  # normal QApplication.quit must use the same deferred-close path
+                and (self._active_operation is not None or self._close_prompt_open
+                     or not self._closing and (self.isVisible() or self.desktop.hidden))):
+            self.request_exit()  # Qt Quit uses the same explicit exit path as the menu and shortcut.
             return True
         return super().eventFilter(watched, event)
 

@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (
 from youtube_downloader.core.media_options import BITRATES
 from youtube_downloader.core.models import AudioFormat, MediaType
 from youtube_downloader.services.settings import VIDEO_HEIGHTS
+from youtube_downloader.ui.components import ActionLayout
 from youtube_downloader.ui.components import field_label, page_title, scroll_content, section_label, surface
 from youtube_downloader.ui.localization import bind, choice, labeled, m
 from youtube_downloader.ui.options import AUDIO_CHOICES, FILENAME_CHOICES, MEDIA_CHOICES, VIDEO_CHOICES, bitrate_label
@@ -17,6 +18,9 @@ class SettingsPage(QWidget):
     preference_changed = Signal(str, object)
     folder_requested = Signal()
     reset_requested = Signal()
+    open_logs_requested = Signal()
+    copy_diagnostics_requested = Signal()
+    clear_logs_requested = Signal()
 
     def __init__(self):
         super().__init__()
@@ -77,6 +81,26 @@ class SettingsPage(QWidget):
 
         window = self._group(layout, m("Pencere davranışı"))
         self._check(window, "remember_window", m("Pencere konumunu ve boyutunu hatırla"))
+
+        desktop = self._group(layout, m("Masaüstü entegrasyonu"))
+        self.desktop_section = desktop.parentWidget()
+        self._check(desktop, "clipboard_detection", m("Panodaki YouTube bağlantılarını algıla"))
+        self._check(desktop, "close_to_tray", m("Pencereyi kapatınca sistem tepsisine gizle"))
+        self._check(desktop, "desktop_notifications", m("Masaüstü bildirimleri göster"))
+        self.desktop_status = QLabel()
+        self.desktop_status.setWordWrap(True)
+        self.desktop_status.setObjectName("Muted")
+        desktop.addRow(self.desktop_status)
+        self.log_actions = []
+        actions = ActionLayout()
+        for label, signal in ((m("Günlük klasörünü aç"), self.open_logs_requested),
+                              (m("Tanılama özetini kopyala"), self.copy_diagnostics_requested),
+                              (m("Uygulama günlüklerini temizle"), self.clear_logs_requested)):
+            action = labeled(QPushButton, label)
+            action.clicked.connect(signal)
+            actions.addWidget(action)
+            self.log_actions.append(action)
+        desktop.addRow(actions)
 
         reset = self._group(layout, m("Ayarları sıfırla"))
         button = labeled(QPushButton, m("Varsayılan ayarları geri yükle"))

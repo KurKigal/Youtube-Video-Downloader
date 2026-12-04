@@ -52,6 +52,9 @@ class Preferences:
     remember_window: bool = True
     geometry: tuple[int, int, int, int] | None = None
     maximized: bool = False
+    clipboard_detection: bool = False
+    close_to_tray: bool = False
+    desktop_notifications: bool = True
 
 
 def default_preferences(locale: QLocale | None = None) -> Preferences:
@@ -127,6 +130,9 @@ def validated(values: dict, defaults: Preferences) -> Preferences:
         remember_window=remember,
         geometry=geometry,
         maximized=bool(geometry and _boolean(values.get("maximized"), False)),
+        clipboard_detection=_boolean(values.get("clipboard_detection"), defaults.clipboard_detection),
+        close_to_tray=_boolean(values.get("close_to_tray"), defaults.close_to_tray),
+        desktop_notifications=_boolean(values.get("desktop_notifications"), defaults.desktop_notifications),
     )
 
 

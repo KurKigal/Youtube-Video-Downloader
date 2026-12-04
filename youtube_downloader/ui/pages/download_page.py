@@ -3,7 +3,7 @@ from __future__ import annotations
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QBoxLayout, QCheckBox, QComboBox, QFrame, QGridLayout, QHeaderView,
+    QAbstractItemView, QBoxLayout, QCheckBox, QComboBox, QFrame, QGridLayout, QHeaderView,
     QHBoxLayout, QLabel, QLineEdit, QPushButton, QSizePolicy, QTableWidget, QVBoxLayout, QWidget,
 )
 from youtube_downloader.ui.localization import bind, choice, labeled, m
@@ -60,6 +60,9 @@ class ThumbnailLabel(QLabel):
 
 class DownloadPage(QWidget):
     analyze_requested = Signal()
+    paste_requested = Signal()
+    clipboard_requested = Signal()
+    clipboard_dismissed = Signal()
     download_requested = Signal()
     enqueue_requested = Signal()
     folder_requested = Signal()
@@ -79,6 +82,21 @@ class DownloadPage(QWidget):
         self.scroll, outer = scroll_content()
         layout.addWidget(self.scroll)
         outer.addWidget(page_title(m("Yeni indirme")))
+
+        self.clipboard_offer = surface()
+        offer_layout = QHBoxLayout(self.clipboard_offer)
+        offer_layout.setContentsMargins(12, 8, 12, 8)
+        note = labeled(QLabel, m("Panoda bir YouTube bağlantısı var."))
+        note.setWordWrap(True)
+        offer_layout.addWidget(note, 1)
+        use_link = labeled(QPushButton, m("Bağlantıyı kullan"))
+        use_link.clicked.connect(self.clipboard_requested)
+        offer_layout.addWidget(use_link)
+        dismiss = labeled(QPushButton, m("Yok say"))
+        dismiss.clicked.connect(self.clipboard_dismissed)
+        offer_layout.addWidget(dismiss)
+        outer.addWidget(self.clipboard_offer)
+        self.clipboard_offer.hide()
         url_card = surface()
         url_layout = QHBoxLayout(url_card)
         url_layout.setContentsMargins(12, 12, 12, 12)
@@ -95,7 +113,7 @@ class DownloadPage(QWidget):
         url_layout.addWidget(self.url_input, 1)
         self.paste_button = labeled(QPushButton, m("Yapıştır"))
         bind(self.paste_button, m("Panodaki bağlantıyı al"), 'setToolTip')
-        self.paste_button.clicked.connect(self._paste_url)
+        self.paste_button.clicked.connect(self.paste_requested)
         url_layout.addWidget(self.paste_button)
         url_layout.addWidget(self.analyze_button)
         QWidget.setTabOrder(self.url_input, self.paste_button)
@@ -286,10 +304,6 @@ class DownloadPage(QWidget):
         outer.addWidget(self.playlist_card)
         outer.addStretch()
 
-
-    def _paste_url(self):
-        bind(self.url_input, QApplication.clipboard().text().strip())
-        self.url_input.setFocus()
 
     def resizeEvent(self, event):  # noqa: N802 - Qt API name
         super().resizeEvent(event)
