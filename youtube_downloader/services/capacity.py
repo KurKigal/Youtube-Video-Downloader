@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 import errno
 import math
 from pathlib import Path
@@ -7,7 +8,7 @@ import shutil
 import stat
 
 from youtube_downloader.core.errors import InvalidOutputError
-from youtube_downloader.core.formats import codec_family
+from youtube_downloader.core.formats import build_format_selector, codec_family
 from youtube_downloader.core.models import AudioFormat, DownloadRequest, MediaType, VideoProfile
 
 from .artifacts import AttemptArtifacts
@@ -39,6 +40,52 @@ def _margin(size: int) -> int:
     return max(_MIB, (size + 19) // 20) if size else 0
 
 
+def _audio_estimate(request: DownloadRequest, info: dict, source_bytes: int) -> int:
+    duration = _positive(info.get("duration"))
+    if request.options.bitrate_kbps is not None:
+        return max(source_bytes, math.ceil(duration * request.options.bitrate_kbps * 125))
+    if request.audio_format in {AudioFormat.WAV, AudioFormat.FLAC}:
+        rate = _positive(info.get("asr")) or 48000
+        channels = _positive(info.get("audio_channels")) or 2
+        return max(source_bytes, math.ceil(duration * rate * channels * 2))
+    return source_bytes
+
+
+def _processing_headroom(request: DownloadRequest, info: dict, total: int) -> int:
+    processing = total if len(_formats(info)) > 1 else 0
+    if request.media_type is MediaType.AUDIO and request.audio_format is not AudioFormat.BEST:
+        if request.audio_format.value != info.get("ext") or request.options.bitrate_kbps is not None:
+            processing = max(processing, _audio_estimate(request, info, total))
+    if request.media_type is MediaType.VIDEO and request.video_profile is VideoProfile.COMPATIBLE_MP4:
+        ready_mp4 = (info.get("ext") == "mp4" and codec_family(info.get("vcodec")) == "h264"
+                     and (codec_family(info.get("acodec")) == "aac" or info.get("acodec") == "none"))
+        if not ready_mp4:
+            processing = max(processing, total * 2)
+    if request.options.metadata or (request.options.subtitle and request.options.subtitle_mode.value == "embed"):
+        processing = max(processing, total)
+    return processing + _margin(processing)
+
+
+@dataclass(frozen=True, slots=True)
+class TransferEstimate:
+    size: int
+    exact: bool
+    headroom: int
+
+
+def estimate_transfer(request: DownloadRequest, formats: tuple[dict, ...], duration=None) -> TransferEstimate | None:
+    chosen = next(build_format_selector(request)({"formats": formats}), None)
+    if not chosen:
+        return None
+    streams = _formats(chosen)
+    sizes = [_size(item) for item in streams]
+    if not sizes or not all(sizes):
+        return None
+    size = sum(sizes)
+    exact = all(_positive(item.get("filesize")) for item in streams)
+    return TransferEstimate(size, exact, _processing_headroom(request, {**chosen, "duration": duration}, size))
+
+
 class CapacityGuard:
     """Estimates for the current owned attempt, checked again at write boundaries."""
 
@@ -57,33 +104,14 @@ class CapacityGuard:
         if available <= 0 or available < estimated_bytes:
             raise OSError(errno.ENOSPC, f"{stage} estimated {estimated_bytes} additional bytes, {available} bytes free")
 
-    def _audio_estimate(self, info: dict, source_bytes: int) -> int:
-        if self.request.audio_format in {AudioFormat.WAV, AudioFormat.FLAC}:
-            # Budget PCM size for lossless output. Metadata is a planning estimate.
-            duration = _positive(info.get("duration"))
-            rate = _positive(info.get("asr")) or 48000
-            channels = _positive(info.get("audio_channels")) or 2
-            pcm = math.ceil(duration * rate * channels * 2)
-            return max(source_bytes, pcm)
-        return source_bytes
-
     def before_transfer(self, info: dict, *, reusable_bytes: int = 0) -> None:
         formats = _formats(info)
         total = sum(map(_size, formats))
         if not total:
             total = _size(info)
-        processing = total if len(formats) > 1 else 0
-        if self.request.media_type is MediaType.AUDIO and self.request.audio_format is not AudioFormat.BEST:
-            if self.request.audio_format.value != info.get("ext"):
-                processing = max(processing, self._audio_estimate(info, total))
-        if self.request.media_type is MediaType.VIDEO and self.request.video_profile is VideoProfile.COMPATIBLE_MP4:
-            ready_mp4 = (info.get("ext") == "mp4" and codec_family(info.get("vcodec")) == "h264"
-                         and (codec_family(info.get("acodec")) == "aac" or info.get("acodec") == "none"))
-            if not ready_mp4:
-                processing = max(processing, total * 2)
         # The caller can credit only bytes already present in this attempt's verified prefix.
         remaining = total - min(total, max(0, reusable_bytes))
-        self._require("Transfer and processing", remaining + processing + _margin(processing))
+        self._require("Transfer and processing", remaining + _processing_headroom(self.request, info, total))
 
     def _local_size(self, path: Path) -> int:
         path = Path(path)
@@ -100,7 +128,7 @@ class CapacityGuard:
         current_bytes = sum(self._local_size(path) for path in set(source_paths))
         estimate = max(current_bytes, sum(map(_size, _formats(info))), _size(info))
         if self.request.media_type is MediaType.AUDIO:
-            estimate = self._audio_estimate(info, estimate)
+            estimate = _audio_estimate(self.request, info, estimate)
         self._require("Processing", estimate + _margin(estimate))
 
     def before_conversion(self, source: Path) -> None:

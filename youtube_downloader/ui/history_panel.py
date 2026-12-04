@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+import json
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
@@ -116,7 +117,8 @@ class HistoryPanel(QFrame):
             self.table.item(index, 0).setToolTip("\n".join(filter(None, (row["playlist_title"], row["url"]))))
             self.table.item(index, 2).setToolTip(row["error"] or "")
             self.table.item(index, 4).setToolTip(f"İstenen: {row['requested']}")
-            self.table.item(index, 6).setToolTip(row["output"] or "")
+            companions = [f"{value['path']} · {byte_label(value['size'])}" for value in json.loads(row["companions"] or "[]")]
+            self.table.item(index, 6).setToolTip("\n".join(filter(None, (row["output"], *companions))))
         first = page.offset + 1
         self.message.setText(f"{first}–{page.offset + len(page.rows)}" if page.rows else "Kayıt bulunamadı.")
         self._sync()

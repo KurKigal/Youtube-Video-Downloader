@@ -193,3 +193,8 @@ See the [Phase 03 implementation report](../reports/PHASE_03_IMPLEMENTATION_REPO
 - DATA-002 now extends to historical success. New completed records require the established publication proof. Availability changes leave historical outcomes intact.
 - ENG-007 retains separate item outcomes for playlist repeats, cancellations and retries. Replay keys protect against repeated recovery and restore of deleted history metadata.
 - The version 2 migration separates history retention from state, queue recovery and owned files. Engine, platform and packaging limitations from earlier phases remain tracked. See the [Phase 05 report](../reports/PHASE_05_IMPLEMENTATION_REPORT.md).
+
+## Phase 06 disposition
+
+- ENG-010 adds codec-specific target bitrates for MP3, AAC/M4A and Opus. Existing defaults and lossless WAV/FLAC behavior are preserved. FFprobe evidence describes measured audio properties separately from requested settings.
+- DATA-002 extends to a primary output and requested sidecars. Recovery requires the recorded identity and bytes for every member. Version 3 preserves earlier history and records companion references for new bundles. See the [Phase 06 report](../reports/PHASE_06_IMPLEMENTATION_REPORT.md).

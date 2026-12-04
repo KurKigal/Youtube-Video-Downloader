@@ -54,12 +54,9 @@ Global constraints: retain PySide6, current source and functionality; local-firs
 
 ## Phase 06 — Advanced Media Features
 
-- Objective/scope: audio quality, subtitles/download/embed, thumbnails/metadata, size estimates, filename templates, speed limits and playlist filtering.
-- Exclusions: DRM bypass, new engine lifecycle, global UI redesign and exact size guarantee when upstream lacks totals.
-- Dependencies/modules: 02 format/typed errors and 04 task persistence; formats/models/downloader/media_probe, future converter/settings interfaces.
-- Deliverables: capability-checked media option schemas and per-feature fixtures with safe paths.
-- Risks/rollback: destructive template collisions, failed embedding, bitrate misconceptions and estimates used as guarantees. Defaults backward compatible; persist option schema version and revert individual optional features.
-- Gate: supported options round-trip, no traversal/overwrite, unsupported combination explains error, estimates label uncertainty.
+- Phase 06 delivers a collapsible advanced panel with codec-specific bitrate, exact subtitle selection, thumbnails, metadata, safe filenames, rate limits and playlist filters. The size preview distinguishes exact selected-stream totals, approximations and unknowns.
+- Frozen requests retain settings on retry. Multi-output publication uses the existing cancellation gate, no-clobber policy and durable intent. History retains verified companion references.
+- Targeted Windows evidence covers native extraction and conversion, engine routing, migration, recovery and Qt controls. See the [Phase 06 report](../reports/PHASE_06_IMPLEMENTATION_REPORT.md).
 
 ## Phase 07 — Complete UI Redesign
 

@@ -63,6 +63,8 @@ Phase 04 queue jobs add a publication callback inside the existing cancellation 
 
 Phase 05 uses the same callback for immediate-download history. It retains the verified size and file stamp from publication along with the probed quality. Ordinary history browsing checks metadata and readability. Recovery of pending intents still requires the exact destination and byte digest. Removing history metadata affects neither the media nor pending finalization evidence.
 
+Phase 06 gives a requested subtitle or thumbnail required-artifact status. Validate and fingerprint the entire set in private staging and choose a common collision-safe basename. Journal every destination before publishing companions first and the primary last. Each file has its own filesystem commit. If publication stops halfway, retain written files and evidence. Recovery requires exact paths, identities and digests for the complete set. Queue and history clearing preserve every published file.
+
 Publication uses `os.link(source, destination, follow_symlinks=False)` on the same
 filesystem. Atomic EEXIST behavior handles a destination created after allocation
 planning. If the desired name already exists, try `name (1).ext`, `name (2).ext`,

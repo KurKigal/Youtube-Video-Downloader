@@ -29,6 +29,10 @@ class ProbeResult:
     dynamic_range: str | None = None
     pixel_format: str | None = None
     bit_depth: int | None = None
+    audio_bitrate: int | None = None
+    subtitle_tracks: tuple[tuple[str, str], ...] = ()
+    title_tag: str = ""
+    artist_tag: str = ""
 
     @property
     def containers(self) -> set[str]:
@@ -190,9 +194,9 @@ class MediaProbeService:
             raise RuntimeError("FFprobe bulunamadı")
         completed = run_owned([
             self.ffprobe_path, "-v", "error", "-show_entries",
-            "format=format_name,duration:format_tags=major_brand:"
+            "format=format_name,duration:format_tags=major_brand,title,TITLE,artist,ARTIST:"
             "stream=codec_type,codec_name,width,height,avg_frame_rate,sample_rate,channels,duration,"
-            "color_transfer,pix_fmt,bits_per_raw_sample:stream_disposition=attached_pic",
+            "color_transfer,pix_fmt,bits_per_raw_sample,bit_rate:stream_disposition=attached_pic:stream_tags=language",
             "-of", "json", str(path),
         ], token, timeout=30)
         if completed.returncode != 0:
@@ -214,6 +218,7 @@ class MediaProbeService:
         if not isinstance(tags, dict):
             raise InvalidOutputError("FFprobe returned invalid container tags")
         token.check()
+        tags = {key.lower(): value for key, value in tags.items()}
         return ProbeResult(
             container=str(container.get("format_name") or ""),
             video_codec=video.get("codec_name") or None,
@@ -227,4 +232,8 @@ class MediaProbeService:
             dynamic_range=_color_range(video.get("color_transfer")),
             pixel_format=video.get("pix_fmt") if isinstance(video.get("pix_fmt"), str) else None,
             bit_depth=_bit_depth(video),
+            audio_bitrate=_positive_int(audio.get("bit_rate")),
+            subtitle_tracks=tuple((str(item.get("codec_name") or ""), str((item.get("tags") or {}).get("language") or ""))
+                                  for item in streams if item.get("codec_type") == "subtitle"),
+            title_tag=str(tags.get("title") or ""), artist_tag=str(tags.get("artist") or ""),
         )

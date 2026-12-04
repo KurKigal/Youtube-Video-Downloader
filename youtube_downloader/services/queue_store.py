@@ -23,7 +23,7 @@ from .component_store import safe_path
 from .history import HISTORY_SCHEMA, HistoryItem, HistoryService, backfill_history, mark_partial, read_proof, write_history
 
 
-_SCHEMA_VERSION = 2
+_SCHEMA_VERSION = 3
 _ACTIVE_SQL = "('analyzing', 'downloading', 'processing')"
 _SCHEMA = (
     """CREATE TABLE tasks (
@@ -133,10 +133,12 @@ class QueueStore:
         if version == 0 and not connection.execute("SELECT 1 FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").fetchone():
             for statement in _SCHEMA:
                 connection.execute(statement)
-        elif version != 1:
+        elif version not in {1, 2}:
             raise QueueError("Kuyruk veritabanı şeması bu sürümle uyumlu değil.")
-        for statement in HISTORY_SCHEMA:
-            connection.execute(statement)
+        if version < 2:
+            for statement in HISTORY_SCHEMA:
+                connection.execute(statement)
+        connection.execute("ALTER TABLE history ADD COLUMN companions TEXT")
         if version == 1:
             backfill_history(connection)
         connection.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
@@ -339,7 +341,7 @@ class QueueStore:
             if result.success and result.output_validated and result.output_path and intent:
                 proof = read_proof(intent["proof"])
                 output = proof.destination
-                if Path(output) != result.output_path:
+                if Path(output) != result.output_path or proof.sidecar_paths != result.sidecar_paths:
                     raise QueueError("Yayımlanan dosya kuyruk kaydıyla eşleşmedi.")
                 state = TaskState.COMPLETED
                 db.execute("DELETE FROM publications WHERE item_id=?", (item_id,))

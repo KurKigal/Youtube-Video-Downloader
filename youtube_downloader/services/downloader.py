@@ -13,6 +13,7 @@ from youtube_downloader.core.errors import (
     InvalidMediaURL, InvalidOutputError, LocalDiagnostics, classify_error, redact_technical_detail,
 )
 from youtube_downloader.core.formats import build_format_selector, build_postprocessors, codec_family
+from youtube_downloader.core.media_options import final_filename, validate_options
 from youtube_downloader.core.models import (
     AudioAvailability, AudioFormat, DownloadProgress, DownloadRequest, DownloadResult, FormatDecision,
     MediaType, ProgressStage, QualityIntent, QualityOption, QualityReport, VideoProfile,
@@ -21,6 +22,7 @@ from youtube_downloader.core.operation import CancellationToken, OperationCancel
 from youtube_downloader.core.progress import ProgressReporter
 from youtube_downloader.core.urls import MediaURL, URLIntent, normalize_youtube_url
 from .artifacts import AttemptArtifacts, PublicationProof
+from .advanced_media import AdvancedMediaProcessor, engine_assets
 from .capacity import CapacityGuard
 from .compatibility import CompatibilityService, ConversionPlan
 from .dependencies import DependencyService
@@ -88,6 +90,7 @@ class YtDlpBackend:
                     retrying = recovery_key in self._checkpoints
                     previous = self._checkpoints.pop(recovery_key, None)
             token.check()
+            validate_options(request)
             media = self._url_policy(request.url)
             if media.intent is not URLIntent.VIDEO:
                 raise InvalidMediaURL("Download requests require a single video")
@@ -165,14 +168,17 @@ class YtDlpBackend:
                 try:
                     executable = (getattr(self.dependencies, "standalone_path", lambda: None)()
                                   if config.prefer_standalone and not restart and previous is None else None)
-                    if executable:
+                    if executable and request.options.requires_embedded:
+                        diagnostics.warning("Gelişmiş seçenekler için gömülü motor aktarımdan önce seçildi.")
+                    elif executable:
                         standalone = StandaloneEngine(executable, config, runtime)
                         metadata = standalone.metadata(media.url, {}, token)
                         chosen = next(opts["format"]({"formats": metadata.get("formats") or [metadata]}), None)
                         if chosen and standalone.accepts(request, metadata, chosen):
                             recovery = None
                             capacity.before_transfer(chosen)
-                            info = standalone.transfer(media.url, opts, chosen, progress_hook, record_final, token)
+                            described = {**chosen, **{key: metadata.get(key) for key in ("title", "uploader", "channel", "id")}}
+                            info = standalone.transfer(media.url, opts, described, progress_hook, record_final, token)
                             break
                         diagnostics.warning("This format requires embedded processing. Using the embedded adapter before transfer.")
                     info = EmbeddedEngine().transfer(media.url, opts, record_final, capacity, recovery)
@@ -222,6 +228,16 @@ class YtDlpBackend:
                     reporter.stage(ProgressStage.VALIDATING, filename=str(source))
             else:
                 probe = self.compatibility.probe_service.probe(source, token=token)
+            companions, advanced_summary = (), ()
+            if request.options.requires_embedded:
+                advanced = AdvancedMediaProcessor(self.compatibility, artifacts, capacity, token, reporter.conversion)
+                prepared = advanced.prepare(source, probe, request, final_info, title)
+                source, companions, advanced_summary = prepared.source, prepared.companions, prepared.details
+                if prepared.probe is not None:
+                    probe = prepared.probe
+                    output_name = Path(output_name).with_suffix(source.suffix).name
+                    reporter.stage(ProgressStage.VALIDATING, filename=str(source))
+            output_name = final_filename(request, output_name, final_info, title)
             probe.validate_request(request, require_audio=require_audio)
             self._validate_extension(source, request)
             source = artifacts.file(source)
@@ -230,18 +246,30 @@ class YtDlpBackend:
             # stops subsequent playlist items and cannot undo this validated commit.
             reporter.stage(ProgressStage.FINALIZING, filename=output_name)
             capacity.before_publication()
-            if before_publish is None:
-                with token.finalize():
-                    output = artifacts.publish(source, name=output_name)
-            else:
+            measured = ()
+            requested_audio = ()
+            if request.options.bitrate_kbps is not None:
+                measured = (f"ölçülen ses bit hızı ≈{probe.audio_bitrate / 1000:g} kb/sn"
+                            if probe.audio_bitrate else "çıktı bit hızı bilinmiyor",)
+                requested_audio = (f"istenen ses bit hızı {request.options.bitrate_kbps} kb/sn",)
+            advanced_summary += measured
+
+            def prepare_history(proof: PublicationProof) -> None:
                 if request.media_type is MediaType.VIDEO:
                     actual = quality_report.actual.label if quality_report and quality_report.actual else f"{probe.height}p"
                 else:
                     actual = f"{probe.audio_codec.upper()} · {probe.audio_sample_rate} Hz · {probe.audio_channels} kanal"
+                actual = " · ".join((actual, *advanced_summary))
+                before_publish(replace(proof, title=redact_technical_detail(title)[:250], actual_quality=actual))
 
-                def prepare_history(proof: PublicationProof) -> None:
-                    before_publish(replace(proof, title=redact_technical_detail(title)[:250], actual_quality=actual))
-
+            sidecar_paths = ()
+            if companions:
+                output, sidecar_paths = artifacts.publish_bundle(source, output_name, companions, token=token,
+                                                                before_publish=prepare_history if before_publish else None)
+            elif before_publish is None:
+                with token.finalize():
+                    output = artifacts.publish(source, name=output_name)
+            else:
                 output = artifacts.publish(source, name=output_name, before_publish=prepare_history, token=token)
             warnings = list(diagnostics.messages)
             try:
@@ -256,7 +284,8 @@ class YtDlpBackend:
             return DownloadResult(True, title, output_path=output, output_validated=True,
                                   error_detail="\n".join(warnings) or None,
                                   quality_report=quality_report,
-                                  transfer_mode=recovery.mode if recovery else ("restarted" if retrying else "fresh"))
+                                  transfer_mode=recovery.mode if recovery else ("restarted" if retrying else "fresh"),
+                                  sidecar_paths=sidecar_paths, advanced_summary=requested_audio + advanced_summary)
         except Exception as exc:
             # Preserve actual failures (including commit errors) even if cancellation
             # arrives later; only OperationCancelled means a cancelled task.
@@ -309,7 +338,9 @@ class YtDlpBackend:
                 selection = replace(selection, fallback_reason=
                                     "Doğrulanan çıktı, kesin kalite seçiminin ölçülen özelliklerinden farklı.")
         processing = "merged" if selection.merged else "preserved"
-        if conversion is not None:
+        if request.options.bitrate_kbps is not None:
+            processing = "transcoded"
+        elif conversion is not None:
             processing = "remuxed" if conversion.remux_only else "transcoded"
         elif request.media_type is MediaType.AUDIO and request.audio_format is not AudioFormat.BEST:
             if ((actual and selection.video_codec and selection.video_codec != output_video)
@@ -351,6 +382,9 @@ class YtDlpBackend:
             "overwrites": False, "continuedl": True, "file_access_retries": 3,
             "concurrent_fragment_downloads": 4, "windowsfilenames": os.name == "nt",
         })
+        opts.update(engine_assets(request))
+        if request.options.rate_kib is not None:
+            opts["concurrent_fragment_downloads"] = 1
         postprocessors = build_postprocessors(request)
         if postprocessors:
             opts["postprocessors"] = postprocessors

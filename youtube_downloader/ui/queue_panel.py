@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
 )
 
 from youtube_downloader.core.download_queue import ACTIVE, RETRYABLE, QueueTask, TaskState
+from youtube_downloader.core.errors import MEDIA_OPTION_ERRORS
 from youtube_downloader.core.formats import requested_quality
 from youtube_downloader.core.models import MediaType
 from youtube_downloader.services.queue_manager import QueueProgress
@@ -130,7 +131,7 @@ class QueuePanel(QFrame):
             row.setData(0, Qt.ItemDataRole.UserRole, (task.id, None))
             row.setToolTip(0, task.request.url)
             if task.error:
-                row.setToolTip(2, task.error)
+                row.setToolTip(2, MEDIA_OPTION_ERRORS.get(task.error, task.error))
             self.rows[task.id] = row
             self.live_revisions[task.id] = task.revision
             if selected and selected.id == task.id:
@@ -139,7 +140,7 @@ class QueuePanel(QFrame):
                 child = QTreeWidgetItem(row, [f"{item.entry.position}. {item.entry.title}", "", _LABEL[item.state], ""])
                 child.setData(0, Qt.ItemDataRole.UserRole, (task.id, item.id))
                 if item.error:
-                    child.setToolTip(2, item.error)
+                    child.setToolTip(2, MEDIA_OPTION_ERRORS.get(item.error, item.error))
                 if item.output:
                     child.setToolTip(0, str(item.output))
                 if selected_item and selected_item.id == item.id:

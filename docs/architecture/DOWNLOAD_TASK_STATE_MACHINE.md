@@ -23,6 +23,8 @@ SQLite `user_version` starts at 1 for the queue schema. `tasks` stores queue ord
 
 Schema version 2 adds `history`, opaque `history_events` keys for replay protection and `immediate_publications` for immediate-download recovery. Queue terminal item records and their history writes share a SQLite transaction. A history deletion removes display metadata while retaining the event key and any pending publication evidence. History references use stable identifiers without queue-table foreign keys, so queue deletion preserves retained history. See the [Phase 05 report](../reports/PHASE_05_IMPLEMENTATION_REPORT.md).
 
+Schema version 3 adds nullable companion references to history. Older request JSON uses default advanced options. A bundle receipt belongs to one child and attempt. Recovery requires every recorded member before completing the child. An incomplete bundle keeps the item interrupted and blocks retry until reconciled.
+
 Use short per-operation SQLite connections in Qt workers with foreign keys, a bounded lock timeout and transactional writes. A partial unique index permits one active task, and a second permits one active child per task. The desktop runner also holds a nonblocking OS file lock shared by immediate operations, component actions and queue execution or recovery. Another participating instance can read the queue while the owner is active. Initial schema creation is transactional. An incompatible schema or corrupt DB produces an error and the file is preserved.
 
 ## Publication and restart

@@ -23,6 +23,9 @@ class ErrorCode(str, Enum):
     MEDIA_COMPONENT_MISSING = "media_component_missing"
     FFMPEG = "ffmpeg"
     INVALID_OUTPUT = "invalid_output"
+    SUBTITLE_UNAVAILABLE = "subtitle_unavailable"
+    THUMBNAIL_UNAVAILABLE = "thumbnail_unavailable"
+    UNSUPPORTED_MEDIA_OPTIONS = "unsupported_media_options"
     JS_RUNTIME = "js_runtime"
     CANCELLED = "cancelled"
     UNKNOWN = "unknown"
@@ -30,6 +33,19 @@ class ErrorCode(str, Enum):
 
 class InvalidOutputError(RuntimeError):
     """Output identity or media validation could not be established."""
+
+
+MEDIA_OPTION_ERRORS = {
+    ErrorCode.SUBTITLE_UNAVAILABLE: "İstenen altyazı dili, kaynağı veya dosya biçimi kullanılamıyor.",
+    ErrorCode.THUMBNAIL_UNAVAILABLE: "İstenen küçük resim bulunamadı veya doğrulanamadı.",
+    ErrorCode.UNSUPPORTED_MEDIA_OPTIONS: "İstenen gömme işlemi bu kapsayıcıda desteklenmiyor.",
+}
+
+
+class AdvancedMediaError(InvalidOutputError):
+    def __init__(self, code: ErrorCode, detail: str):
+        super().__init__(detail)
+        self.code = code
 
 
 class InvalidMediaURL(ValueError):
@@ -110,6 +126,8 @@ def classify_error(exc: BaseException | str) -> ClassifiedError:
         return ClassifiedError(ErrorCode.CANCELLED, "İndirme iptal edildi.", detail)
     if is_disk_space_error(exc):
         return ClassifiedError(ErrorCode.DISK_FULL, "Diskte yeterli boş alan yok.", detail)
+    if isinstance(exc, AdvancedMediaError):
+        return ClassifiedError(exc.code, MEDIA_OPTION_ERRORS[exc.code], detail)
     if isinstance(exc, InvalidOutputError):
         return ClassifiedError(ErrorCode.INVALID_OUTPUT, "Tamamlanan medya dosyası doğrulanamadı.", detail)
 

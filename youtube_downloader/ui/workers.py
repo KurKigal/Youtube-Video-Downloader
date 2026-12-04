@@ -212,6 +212,7 @@ class DownloadWorker(_OperationWorker):
                         result = self.backend.download(request, report, token=self.token)
                     else:
                         history_item = self._history_item(index)
+                        self.history.check_immediate(history_item)
                         result = self.backend.download(request, report, token=self.token,
                                                        before_publish=lambda proof: self.history.prepare_immediate(history_item, proof))
                     if not isinstance(result, DownloadResult):

@@ -242,7 +242,8 @@ def build_format_selector(request: DownloadRequest, *, on_selected: Callable[[Fo
 
 
 def build_postprocessors(request: DownloadRequest) -> list[dict]:
-    if request.media_type is not MediaType.AUDIO or request.audio_format is AudioFormat.BEST:
+    if (request.media_type is not MediaType.AUDIO or request.audio_format is AudioFormat.BEST
+            or request.options.bitrate_kbps is not None):
         return []
     codec = request.audio_format.value
     return [{"key": "FFmpegExtractAudio", "preferredcodec": codec,

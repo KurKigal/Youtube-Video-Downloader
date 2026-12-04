@@ -261,3 +261,76 @@ def test_phase04_native_embedded_backend_commits_queue_output(local_clip, tmp_pa
 
     history, = HistoryService(store).page().rows
     assert history["size"] == len(original.read_bytes()) and "64p" in history["actual"]
+
+
+@pytest.mark.parametrize("mode", ["separate", "embedded", "audio", "missing"])
+def test_phase06_native_advanced_outputs(local_clip, tmp_path, monkeypatch, mode):
+    import base64
+
+    from youtube_downloader.core.models import FilenameTemplate, MediaOptions, SubtitleMode, SubtitleSource, SubtitleTrack
+    from youtube_downloader.services.engine_adapter import StandaloneEngine
+    from youtube_downloader.services.media_probe import MediaProbeService
+
+    url, original = local_clip
+    image = original.with_name("cover.png")
+    image.write_bytes(base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aC1kAAAAASUVORK5CYII="))
+    caption = "WEBVTT\n\n00:00.000 --> 00:00.200\n"
+
+    class EngineFixture(yt_dlp.YoutubeDL):
+        def extract_info(self, address, download=True, **_kwargs):
+            return self.process_ie_result({
+                "id": "fixture-06", "title": "Türkçe ders", "uploader": "Kanal / test", "webpage_url": address,
+                "url": url, "ext": "mp4", "vcodec": "avc1", "acodec": "aac", "height": 64, "width": 64,
+                "duration": 0.3, "filesize": original.stat().st_size,
+                "subtitles": {"tr": [{"ext": "vtt", "data": caption + "Manuel satır\n"}]},
+                "automatic_captions": {"tr": [{"ext": "vtt", "data": caption + "Otomatik satır\n"}],
+                                       "en": [{"ext": "vtt", "data": caption + "Automatic only\n"}]},
+                "thumbnails": [{"url": url.replace("clip.mp4", "cover.png"), "ext": "png"}],
+            }, download=download)
+
+    monkeypatch.setattr(yt_dlp, "YoutubeDL", EngineFixture)
+    monkeypatch.setattr(DependencyService, "standalone_path", lambda _self: "unused-standalone.exe")
+    monkeypatch.setattr(StandaloneEngine, "metadata", lambda *_: pytest.fail("Standalone advanced transfer was attempted"))
+    selected = None if mode == "audio" else SubtitleTrack("en" if mode == "missing" else "tr",
+                SubtitleSource.AUTOMATIC if mode == "embedded" else SubtitleSource.MANUAL)
+    options = MediaOptions(bitrate_kbps=96 if mode == "audio" else None, subtitle=selected,
+                           subtitle_mode=SubtitleMode.EMBED if mode == "embedded" else SubtitleMode.SRT,
+                           metadata=mode != "missing", thumbnail=mode == "separate", filename=FilenameTemplate.TITLE)
+    out = tmp_path / "advanced output"
+    out.mkdir()
+    sentinel = out / "Türkçe ders.tr.srt"
+    if mode == "separate":
+        sentinel.write_bytes(b"owner caption")
+    events = []
+    command = DownloadRequest(url, out, MediaType.AUDIO if mode == "audio" else MediaType.VIDEO,
+                              video_profile=VideoProfile.BEST_QUALITY, audio_format=AudioFormat.M4A,
+                              prefer_standalone=True, options=options)
+    backend = YtDlpBackend(url_policy=local_fixture_policy)
+    receipts = []
+    result = backend.download(command, events.append, before_publish=receipts.append)
+    if mode == "missing":
+        assert not result.success and "altyazısı bulunamadı" in result.error_detail
+        assert result.error_code == "subtitle_unavailable"
+        assert not any(event.stage and event.stage.value == "downloading" for event in events)
+        assert not any(path.is_file() for path in out.iterdir())
+        assert not receipts
+        return
+    assert result.success and result.output_validated, result.error_detail
+    assert receipts[-1].sidecar_paths == result.sidecar_paths
+    probe = MediaProbeService(DependencyService().ffprobe_path()).probe(result.output_path)
+    assert probe.title_tag == "Türkçe ders" and probe.artist_tag == "Kanal / test"
+    if mode == "audio":
+        assert result.output_path.name == "Türkçe ders.m4a" and probe.audio_codec == "aac"
+        assert result.quality_report.processing == "transcoded"
+        assert any("96 kb/sn" in detail for detail in result.advanced_summary)
+        assert "istenen ses bit hızı" not in receipts[-1].actual_quality
+    elif mode == "embedded":
+        assert probe.subtitle_tracks == (("mov_text", "tur"),)
+        assert not result.sidecar_paths
+        assert any("otomatik" in detail for detail in result.advanced_summary)
+    else:
+        assert result.output_path.name == "Türkçe ders (1).mp4"
+        subtitle = next(path for path in result.sidecar_paths if path.suffix == ".srt")
+        assert "Manuel satır" in subtitle.read_text(encoding="utf-8")
+        assert next(path for path in result.sidecar_paths if path.suffix == ".png").read_bytes() == image.read_bytes()
+        assert sentinel.read_bytes() == b"owner caption"

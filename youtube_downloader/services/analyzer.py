@@ -4,6 +4,7 @@ from dataclasses import replace
 
 from youtube_downloader.core.errors import ErrorCode, InvalidMediaURL, classify_error
 from youtube_downloader.core.formats import quality_options_from_formats, sorted_quality_options
+from youtube_downloader.core.media_options import discovered_subtitles
 from youtube_downloader.core.models import AnalysisResult, CapabilityEvidence, EntryAvailability, MediaEntry, QualityIntent
 from youtube_downloader.core.operation import CancellationToken, OperationCancelled
 from youtube_downloader.core.urls import MediaURL, URLIntent, normalize_youtube_url
@@ -163,6 +164,8 @@ class MediaAnalyzer:
                 entry.availability = EntryAvailability.AVAILABLE
                 entry.capability_status = verified.capability_status
                 entry.qualities = verified.qualities
+                entry.format_hints = verified.format_hints
+            entry.subtitles = verified.subtitles
             thumbnail = thumbnail or verified.thumbnail
             uploader = uploader or verified.uploader
 
@@ -202,6 +205,7 @@ class MediaAnalyzer:
             except InvalidMediaURL:
                 pass
         formats = info.get("formats")
+        candidates = formats if isinstance(formats, list) else [info]
         qualities = [quality for quality in quality_options_from_formats(formats if isinstance(formats, list) else [info])
                      if quality.intent is not QualityIntent.BEST]
         capability_status = CapabilityEvidence.UNKNOWN
@@ -213,4 +217,11 @@ class MediaAnalyzer:
             thumbnail=info.get("thumbnail"), is_live=bool(info.get("is_live")), availability=_availability(info),
             position=position, item_key=f"{collection_key}:{position}", capability_status=capability_status,
             qualities=qualities, private_access_requested=config.browser_cookies is not None,
+            subtitles=discovered_subtitles(info),
+            format_hints=tuple({"protocol": "https", **{key: value for key, value in item.items()
+                               if key in {"format_id", "format", "ext", "protocol", "vcodec", "acodec", "width", "height",
+                                          "fps", "dynamic_range", "vbr", "tbr", "abr", "asr", "audio_channels",
+                                          "filesize", "filesize_approx", "has_drm"}
+                               and isinstance(value, (str, int, float, bool))}}
+                               for item in candidates if isinstance(item, dict)) if verified else (),
         )

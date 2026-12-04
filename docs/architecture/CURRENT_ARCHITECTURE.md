@@ -27,6 +27,8 @@ and the [Phase 02 implementation report](../reports/PHASE_02_IMPLEMENTATION_REPO
 
 **Phase 05 addendum.** Queue and immediate downloads share a local, paged history in SQLite schema version 2. History retention is independent of queue entries and media files. Availability checks run on a worker and compare file metadata. Publication recovery retains stronger byte validation. See the [Phase 05 report](../reports/PHASE_05_IMPLEMENTATION_REPORT.md).
 
+**Phase 06 addendum.** Immediate and queued requests share immutable advanced media options. The analyzer exposes subtitle inventory and selected-stream size hints. The backend uses owned FFmpeg processing and publishes validated companion files with the primary artifact. SQLite version 3 retains verified companion references. See the [Phase 06 report](../reports/PHASE_06_IMPLEMENTATION_REPORT.md).
+
 ## Components and dependency direction
 
 `main.py:1-5` and the console entry in `pyproject.toml:19-20` both call

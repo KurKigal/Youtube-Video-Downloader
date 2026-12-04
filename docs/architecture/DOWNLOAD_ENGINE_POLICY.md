@@ -6,6 +6,8 @@ Phase 03 adds a managed, opt-in standalone Windows adapter. It uses JSON extract
 
 Phase 04 queue jobs feed the same request, progress, cancellation and verified finalization paths. Persistent child IDs supply the existing in-session recovery key during retry. The queue does not persist HTTP checkpoints or resolved media URLs. See the [task state machine](DOWNLOAD_TASK_STATE_MACHINE.md).
 
+Phase 06 freezes bitrate, subtitle source and language, output mode, thumbnail and metadata choices, the filename template and the rate limit alongside the request. Sidecar and advanced FFmpeg options select the embedded adapter before transfer. Both adapters receive the rate limit for supported media transfers. The backend validates requested outputs before publication. Estimates describe selected-stream sizes and processing headroom. See the [Phase 06 report](../reports/PHASE_06_IMPLEMENTATION_REPORT.md).
+
 ```mermaid
 flowchart LR
     URL[Validate video or playlist intent] --> Analyze[Analyze with frozen options]

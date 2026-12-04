@@ -45,6 +45,7 @@ from youtube_downloader.core.models import (
 from youtube_downloader.core.urls import normalize_youtube_url
 from youtube_downloader.core.progress import byte_label
 from youtube_downloader.services.analyzer import MediaAnalyzer
+from youtube_downloader.services.capacity import estimate_transfer
 from youtube_downloader.services.dependencies import DependencyService
 from youtube_downloader.services.component_manager import ManagedComponentService
 from youtube_downloader.services.downloader import YtDlpBackend
@@ -54,6 +55,7 @@ from youtube_downloader.services.queue_manager import QueueManager, QueueProgres
 from youtube_downloader.services.queue_store import QueueStore
 from youtube_downloader.ui.queue_panel import QueuePanel
 from youtube_downloader.ui.history_panel import HistoryPanel
+from youtube_downloader.ui.advanced_options import AdvancedOptionsPanel
 from youtube_downloader.ui.workers import (
     AnalysisWorker, DependencyRepairWorker, DownloadWorker,
     HistoryOutcome, HistoryWorker, OperationKind, OperationOutcome, OperationState, QueueOutcome, QueueWorker,
@@ -435,13 +437,14 @@ class MainWindow(QMainWindow):
         self.profile_label = self._add_field(options, "Video profili", self.profile_combo)
 
         self.audio_combo = QComboBox()
-        self.audio_combo.addItem("MP3 · 192 kbps", AudioFormat.MP3)
+        self.audio_combo.addItem("MP3", AudioFormat.MP3)
         self.audio_combo.addItem("M4A", AudioFormat.M4A)
         self.audio_combo.addItem("Opus", AudioFormat.OPUS)
         self.audio_combo.addItem("FLAC", AudioFormat.FLAC)
         self.audio_combo.addItem("WAV", AudioFormat.WAV)
         self.audio_combo.addItem("En iyi ses · dönüştürme yok", AudioFormat.BEST)
         self.audio_label = self._add_field(options, "Ses formatı", self.audio_combo)
+        self.audio_combo.currentIndexChanged.connect(self._sync_option_visibility)
 
         self.cookies_combo = QComboBox()
         self.cookies_combo.addItem("Oturum kullanma", None)
@@ -455,6 +458,11 @@ class MainWindow(QMainWindow):
         self.standalone_option.setToolTip("Uygun doğrudan aktarımlar baştan başlar. Diğer formatlarda gömülü motor kullanılır.")
         self.standalone_option.toggled.connect(self._authentication_changed)
         options.addWidget(self.standalone_option)
+        self.advanced_options = AdvancedOptionsPanel()
+        self.advanced_options.changed.connect(self._update_size_estimate)
+        self.profile_combo.currentIndexChanged.connect(self._update_size_estimate)
+        self.quality_fallback.toggled.connect(self._update_size_estimate)
+        options.addWidget(self.advanced_options)
 
         path_label = self._field_label("Kayıt konumu")
         options.addWidget(path_label)
@@ -504,6 +512,29 @@ class MainWindow(QMainWindow):
         playlist_header.addWidget(clear_all)
         playlist_layout.addLayout(playlist_header)
 
+        filters = QHBoxLayout()
+        self.playlist_search = QLineEdit()
+        self.playlist_search.setPlaceholderText("Başlık veya kanal ara")
+        filters.addWidget(self.playlist_search, 1)
+        self.playlist_availability = QComboBox()
+        for label, state in (("Tüm öğeler", ""), ("Erişilebilir", "available"), ("Erişim bilinmiyor", "unknown"),
+                             ("İndirilemez", "blocked")):
+            self.playlist_availability.addItem(label, state)
+        filters.addWidget(self.playlist_availability)
+        self.playlist_range = QLineEdit()
+        self.playlist_range.setPlaceholderText("Sıra 2-8")
+        self.playlist_range.setMaximumWidth(105)
+        filters.addWidget(self.playlist_range)
+        playlist_layout.addLayout(filters)
+        selection = QHBoxLayout()
+        for label, mode in (("Yalnız görünenleri seç", "visible"), ("Erişilebilirleri seç", "available")):
+            button = QPushButton(label)
+            button.setObjectName("Ghost")
+            button.clicked.connect(lambda _checked=False, scope=mode: self._set_playlist_checks(True, scope))
+            selection.addWidget(button)
+        selection.addStretch(1)
+        playlist_layout.addLayout(selection)
+
         self.playlist_table = QTableWidget(0, 3)
         self.playlist_table.setHorizontalHeaderLabels(["Seç", "Başlık", "Kanal"])
         self.playlist_table.horizontalHeader().setStretchLastSection(False)
@@ -515,6 +546,10 @@ class MainWindow(QMainWindow):
         self.playlist_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.playlist_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.playlist_table.setMaximumHeight(220)
+        self.playlist_search.textChanged.connect(self._filter_playlist)
+        self.playlist_range.textChanged.connect(self._filter_playlist)
+        self.playlist_availability.currentIndexChanged.connect(self._filter_playlist)
+        self.playlist_table.itemChanged.connect(self._update_size_estimate)
         playlist_layout.addWidget(self.playlist_table)
         self.playlist_card.hide()
         outer.addWidget(self.playlist_card)
@@ -1051,17 +1086,73 @@ class MainWindow(QMainWindow):
         self.quality_fallback.setVisible(
             not is_audio and isinstance(quality, QualityOption) and quality.intent is QualityIntent.EXACT
         )
+        if hasattr(self, "advanced_options"):
+            self.advanced_options.set_context(MediaType(self.media_type.currentData()), AudioFormat(self.audio_combo.currentData()))
+            self._update_size_estimate()
+
+    def _update_size_estimate(self) -> None:
+        panel = self.advanced_options
+        unknown = "Seçilen akış boyutu bilinmiyor."
+        if not self.analysis:
+            panel.estimate.setText(unknown)
+            return
+        request = self._request_for_url(self.analysis.source_url, self._analysis_config)
+        entries = self.analysis.entries
+        if self.analysis.is_playlist:
+            entries = [entry for row, entry in enumerate(entries) if self.playlist_table.item(row, 0)
+                       and self.playlist_table.item(row, 0).checkState() == Qt.CheckState.Checked]
+        estimates = []
+        for entry in entries:
+            estimate = estimate_transfer(request, entry.format_hints, entry.duration)
+            if estimate is None:
+                panel.estimate.setText(unknown)
+                return
+            estimates.append(estimate)
+        if not estimates:
+            panel.estimate.setText(unknown)
+            return
+        amount = byte_label(sum(item.size for item in estimates))
+        qualifier = "Kaynak boyutu" if all(item.exact for item in estimates) else "Tahmini kaynak boyutu"
+        headroom = max(item.headroom for item in estimates)
+        panel.estimate.setText(f"{qualifier} · {amount}" + (f" · Ek işlem alanı ≈ {byte_label(headroom)}" if headroom else ""))
 
     def _quality_changed(self) -> None:
         self.quality_fallback.setChecked(False)
         self._sync_option_visibility()
 
-    def _set_playlist_checks(self, checked: bool) -> None:
-        state = Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked
+    def _filter_playlist(self) -> None:
+        if not self.analysis or not self.analysis.is_playlist:
+            return
+        needle = self.playlist_search.text().strip().casefold()
+        mode = self.playlist_availability.currentData()
+        positions = self.playlist_range.text().strip()
+        bounds = positions.split("-", 1)
+        try:
+            start, end = int(bounds[0]), int(bounds[-1])
+            valid = start > 0 and end >= start
+        except ValueError:
+            start, end, valid = 0, 0, False
+        self.playlist_range.setToolTip("Örnek: 2-8" if valid or not self.playlist_range.text().strip() else "Geçerli aralık girin, örneğin 2-8.")
+        for row, entry in enumerate(self.analysis.entries):
+            if row >= self.playlist_table.rowCount():
+                break
+            available = {"available": entry.availability is EntryAvailability.AVAILABLE,
+                         "unknown": entry.availability is EntryAvailability.UNKNOWN,
+                         "blocked": not entry.can_attempt}.get(mode, True)
+            matches = needle in f"{entry.title} {entry.uploader}".casefold()
+            in_range = not positions or (valid and start <= entry.position <= end)
+            self.playlist_table.setRowHidden(row, not (available and matches and in_range))
+
+    def _set_playlist_checks(self, checked: bool, scope: str = "all") -> None:
+        blocked = self.playlist_table.blockSignals(True)
         for row in range(self.playlist_table.rowCount()):
             item = self.playlist_table.item(row, 0)
             if item:
-                item.setCheckState(state)
+                selected = checked and (scope == "all" or (scope == "visible" and not self.playlist_table.isRowHidden(row))
+                                        or (scope == "available" and self.analysis.entries[row].availability is EntryAvailability.AVAILABLE))
+                item.setCheckState(Qt.CheckState.Checked if selected else Qt.CheckState.Unchecked)
+        self.playlist_table.blockSignals(blocked)
+        self._update_size_estimate()
 
     def choose_folder(self) -> None:
         if not self._can_start_operation():
@@ -1104,6 +1195,8 @@ class MainWindow(QMainWindow):
 
         self.analysis = None
         self._analysis_config = config
+        self.advanced_options.set_tracks(())
+        self.advanced_options.set_thumbnail_available(True)
         self._download_batch = None
         self.analyze_button.setEnabled(False)
         self.download_button.setEnabled(False)
@@ -1145,6 +1238,9 @@ class MainWindow(QMainWindow):
             meta.append(result.warnings[0])
         self.media_meta.setText("  ·  ".join(meta))
         self.thumbnail.set_image_bytes(thumbnail_bytes)
+        tracks = {track for entry in result.entries for track in entry.subtitles}
+        self.advanced_options.set_tracks(tuple(sorted(tracks, key=lambda track: (track.source.value != "manual", track.language))))
+        self.advanced_options.set_thumbnail_available(result.is_playlist or bool(result.thumbnail) or not result.entries)
 
         self.quality_combo.clear()
         best = QualityOption(None, intent=QualityIntent.BEST)
@@ -1162,6 +1258,7 @@ class MainWindow(QMainWindow):
             self.playlist_card.show()
             blocked = sum(not entry.can_attempt for entry in result.entries)
             self.playlist_title.setText(f"Playlist · {len(result.entries)} öğe · {blocked} indirme dışı")
+            blocked_signals = self.playlist_table.blockSignals(True)
             self.playlist_table.setRowCount(len(result.entries))
             for row, entry in enumerate(result.entries):
                 check_item = QTableWidgetItem(str(entry.position))
@@ -1183,8 +1280,11 @@ class MainWindow(QMainWindow):
                 }[entry.capability_status])
                 self.playlist_table.setItem(row, 1, title)
                 self.playlist_table.setItem(row, 2, QTableWidgetItem(entry.uploader or "—"))
+            self.playlist_table.blockSignals(blocked_signals)
+            self._filter_playlist()
         else:
             self.playlist_card.hide()
+        self._update_size_estimate()
 
     def _analysis_failed(self, exc) -> None:
         self.analyze_button.setEnabled(True)
@@ -1226,7 +1326,7 @@ class MainWindow(QMainWindow):
         requests = [
             (replace(self._request_for_url(item.url, self._analysis_config), unavailable_reason=(
                 f"{item.position}. playlist öğesine erişilemiyor." if item.unavailable else None
-            )), item.position)
+            ), playlist_position=item.position if self.analysis.is_playlist else None), item.position)
             for item in self._selected_entries() if item.url or item.unavailable
         ]
         if not requests:
@@ -1245,6 +1345,7 @@ class MainWindow(QMainWindow):
             allow_quality_fallback=bool(quality and quality.intent is QualityIntent.EXACT
                                         and self.quality_fallback.isChecked()),
             prefer_standalone=config.prefer_standalone,
+            options=self.advanced_options.selection(),
         )
 
     def _selected_entries(self) -> tuple[QueueEntry, ...]:
@@ -1429,8 +1530,9 @@ class MainWindow(QMainWindow):
             report = item.quality_report
             transfer = {"resumed": "Aktarım sürdürüldü", "restarted": "Aktarım baştan başladı"}.get(item.transfer_mode)
             if report is None:
-                if transfer:
-                    lines.append(f"{item.title} — {transfer}")
+                details = [value for value in (transfer, *item.advanced_summary) if value]
+                if details:
+                    lines.append(f"{item.title} — " + " · ".join(details))
                 continue
             selection = report.selection
             details = [f"İstek: {selection.requested.label}"]
@@ -1443,13 +1545,14 @@ class MainWindow(QMainWindow):
                 processing = {
                     "copy": "Kaynak korundu", "direct": "Kaynak korundu", "none": "Kaynak korundu",
                     "remux": "Kapsayıcı değişti", "merge": "Akışlar birleştirildi",
-                    "transcode": "Dönüştürüldü", "audio_extract": "Ses çıkarıldı",
+                    "transcode": "Dönüştürüldü", "transcoded": "Dönüştürüldü", "audio_extract": "Ses çıkarıldı",
                 }.get(report.processing, report.processing)
                 details.append(processing)
             if selection.fallback_reason:
                 details.append(f"Alternatif: {selection.fallback_reason}")
             if transfer:
                 details.append(transfer)
+            details.extend(item.advanced_summary)
             lines.append(f"{item.title} — " + " · ".join(details))
         if len(successes) > 8 and lines:
             lines.append(f"… ve {len(successes) - 8} tamamlanan öğe")

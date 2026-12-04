@@ -12,6 +12,7 @@ from yt_dlp.postprocessor.common import PostProcessor
 from youtube_downloader.core.errors import InvalidOutputError, redact_technical_detail
 from youtube_downloader.core.models import AudioFormat, DownloadRequest, MediaType
 from youtube_downloader.core.operation import CancellationToken
+from .advanced_media import check_source_assets
 from .engine_config import EngineConfig, EngineRuntime
 from .processes import run_owned
 
@@ -39,6 +40,13 @@ class EmbeddedEngine:
     def transfer(self, url, options, record_final, capacity, recovery):
         with yt_dlp.YoutubeDL(options) as ydl:
             ydl.add_post_processor(_CallbackPP(record_final), when="after_move")
+
+            if any(options.get(key) for key in ("writesubtitles", "writeautomaticsub", "writethumbnail")):
+                def before_sidecars(info):
+                    capacity.before_publication()
+                    check_source_assets(info, options)
+
+                ydl.add_post_processor(_CallbackPP(before_sidecars), when="video")
 
             def before_download(info):
                 if recovery is not None:
@@ -158,6 +166,8 @@ class StandaloneEngine:
         exact_size = selected.get("filesize")
         if type(exact_size) is int and exact_size > 0:
             args += ["--max-filesize", str(exact_size)]
+        if options.get("ratelimit") is not None:
+            args += ["--limit-rate", str(options["ratelimit"])]
         if options.get("windowsfilenames"):
             args.append("--windows-filenames")
         result = run_owned([*args, "--", url], token, timeout=24 * 60 * 60, tree=True,

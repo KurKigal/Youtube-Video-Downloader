@@ -10,7 +10,7 @@ import errno
 from dataclasses import dataclass
 import hashlib
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import re
 import stat
 import tempfile
@@ -60,13 +60,11 @@ def _digest(path: Path, token: CancellationToken) -> str:
 
 
 @dataclass(frozen=True, slots=True)
-class PublicationProof:
+class FileProof:
     destination: str
     directory_identity: tuple[int, int]
     file_stamp: tuple[int, int, int, int]
     sha256: str
-    title: str = ""
-    actual_quality: str = ""
 
     def matches(self, output_dir: Path, token: CancellationToken) -> bool:
         path = Path(self.destination)
@@ -79,6 +77,38 @@ class PublicationProof:
                     and _identity(output_dir) == self.directory_identity)
         except (OSError, ArtifactError):
             return False
+
+
+@dataclass(frozen=True, slots=True)
+class PublicationProof(FileProof):
+    title: str = ""
+    actual_quality: str = ""
+    side_outputs: tuple[FileProof, ...] = ()
+
+    def matches(self, output_dir: Path, token: CancellationToken) -> bool:
+        return FileProof.matches(self, output_dir, token) and all(
+            item.matches(output_dir, token) for item in self.side_outputs
+        )
+
+    @property
+    def sidecar_paths(self) -> tuple[Path, ...]:
+        return tuple(Path(item.destination) for item in self.side_outputs)
+
+
+def _safe_name(name: str) -> bool:
+    return (bool(name) and Path(name).name == name and not PureWindowsPath(name).is_reserved()
+            and not re.search(r'[<>:"/\\|?*\x00-\x1f]', name) and not name.endswith((".", " ")))
+
+
+def _link_output(source: Path, destination: Path) -> None:
+    try:
+        os.link(source, destination, follow_symlinks=False)
+    except OSError as exc:
+        if isinstance(exc, FileExistsError) or exc.errno == errno.EEXIST:
+            raise FileExistsError(destination) from exc
+        if os.name != "nt":
+            raise ArtifactError("Filesystem does not support safe no-clobber publication") from exc
+        os.rename(source, destination)  # Windows refuses an existing target.
 
 
 class AttemptArtifacts:
@@ -148,7 +178,7 @@ class AttemptArtifacts:
         """Atomic hard-link EEXIST; Windows-only no-replace rename fallback."""
         source = self.file(source)
         name = name or source.name
-        if not name or Path(name).name != name or name in {".", ".."}:
+        if not _safe_name(name):
             raise ArtifactError("Invalid final artifact name")
         expected = source.stat(follow_symlinks=False)
         verified = None
@@ -171,14 +201,7 @@ class AttemptArtifacts:
                         self.check_directory()
                         if _stamp(source) != verified[0]:
                             raise ArtifactError("Artifact changed before publication")
-                    try:
-                        os.link(source, destination, follow_symlinks=False)
-                    except OSError as exc:
-                        if isinstance(exc, FileExistsError) or exc.errno == errno.EEXIST:
-                            raise FileExistsError(destination) from exc
-                        if os.name != "nt":
-                            raise ArtifactError("Filesystem does not support safe no-clobber publication") from exc
-                        os.rename(source, destination)  # Windows refuses an existing target.
+                    _link_output(source, destination)
             except FileExistsError:
                 continue
             actual = destination.stat(follow_symlinks=False)
@@ -189,6 +212,54 @@ class AttemptArtifacts:
             self.committed = destination
             return destination
         raise ArtifactError("Could not allocate an unused output filename")
+
+    def publish_bundle(self, source: Path, name: str, companions: tuple[tuple[str, Path], ...], *,
+                       before_publish: Callable[[PublicationProof], None] | None, token: CancellationToken
+                       ) -> tuple[Path, tuple[Path, ...]]:
+        """Publish validated companions first and the primary last, under one durable intent."""
+        source = self.file(source)
+        if not _safe_name(name) or not companions:
+            raise ArtifactError("Invalid artifact set")
+        suffixes = [suffix.casefold() for suffix, _ in companions]
+        if (len(set(suffixes)) != len(suffixes) or Path(name).suffix.casefold() in suffixes
+                or any(len(suffix) > 66 or not re.fullmatch(r"\.[a-z0-9]+(?:[.-][a-z0-9]+)*", suffix)
+                       for suffix in suffixes)):
+            raise ArtifactError("Invalid companion filename suffix")
+        paths = [self.record_created(path) for _, path in companions] + [source]
+        if len(set(paths)) != len(paths):
+            raise ArtifactError("Duplicate source in artifact set")
+        evidence = [(_stamp(path), _digest(path, token)) for path in paths]
+        basename = Path(name)
+        for index in range(10000):
+            self.check_directory()
+            stem = basename.stem + (f" ({index})" if index else "")
+            destinations = tuple(self.output_dir / f"{stem}{suffix}" for suffix in (*suffixes, basename.suffix))
+            if any(path.exists() or _is_link(path) for path in destinations):
+                continue
+            proofs = tuple(FileProof(str(path), self._output_identity, *value)
+                           for path, value in zip(destinations, evidence, strict=True))
+            primary = proofs[-1]
+            written = 0
+            try:
+                with token.finalize():
+                    if before_publish is not None:
+                        before_publish(PublicationProof(primary.destination, primary.directory_identity,
+                                                        primary.file_stamp, primary.sha256, side_outputs=proofs[:-1]))
+                    for path, destination, proof in zip(paths, destinations, proofs, strict=True):
+                        self.check_directory()
+                        if _stamp(path) != proof.file_stamp:
+                            raise ArtifactError("Artifact changed before publication")
+                        _link_output(path, destination)
+                        written += 1
+                        if _stamp(destination) != proof.file_stamp:
+                            raise ArtifactError("Artifact changed during publication")
+            except FileExistsError as exc:
+                if written:
+                    raise ArtifactError("Çıktı seti kısmen yayımlandı. Mevcut dosyalar korundu.") from exc
+                continue
+            self.committed = destinations[-1]
+            return self.committed, destinations[:-1]
+        raise ArtifactError("Could not allocate unused names for the artifact set")
 
     def cleanup_success(self) -> None:
         """Never recurse into links/junctions/nested dirs; report cleanup errors."""

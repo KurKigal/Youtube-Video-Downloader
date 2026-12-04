@@ -29,6 +29,45 @@ class AudioFormat(str, Enum):
     FLAC = "flac"
 
 
+class FilenameTemplate(str, Enum):
+    TITLE = "title"
+    TITLE_ID = "title_id"
+    CHANNEL_TITLE = "channel_title"
+    POSITION_TITLE = "position_title"
+
+
+class SubtitleSource(str, Enum):
+    MANUAL = "manual"
+    AUTOMATIC = "automatic"
+
+
+class SubtitleMode(str, Enum):
+    SRT = "srt"
+    VTT = "vtt"
+    EMBED = "embed"
+
+
+@dataclass(frozen=True, slots=True)
+class SubtitleTrack:
+    language: str
+    source: SubtitleSource
+
+
+@dataclass(frozen=True, slots=True)
+class MediaOptions:
+    bitrate_kbps: int | None = None
+    subtitle: SubtitleTrack | None = None
+    subtitle_mode: SubtitleMode = SubtitleMode.SRT
+    metadata: bool = False
+    thumbnail: bool = False
+    filename: FilenameTemplate = FilenameTemplate.TITLE_ID
+    rate_kib: int | None = None
+
+    @property
+    def requires_embedded(self) -> bool:
+        return bool(self.bitrate_kbps is not None or self.subtitle or self.metadata or self.thumbnail)
+
+
 class QualityIntent(str, Enum):
     BEST = "best"
     MAXIMUM = "maximum"
@@ -131,6 +170,8 @@ class MediaEntry:
     capability_status: CapabilityEvidence = CapabilityEvidence.UNKNOWN
     qualities: list[QualityOption] = field(default_factory=list)
     private_access_requested: bool = False
+    subtitles: tuple[SubtitleTrack, ...] = ()
+    format_hints: tuple[dict, ...] = field(default_factory=tuple, repr=False)
 
     @property
     def can_attempt(self) -> bool:
@@ -168,6 +209,8 @@ class DownloadRequest:
     recovery_key: str | None = None
     unavailable_reason: str | None = None
     prefer_standalone: bool = False
+    options: MediaOptions = MediaOptions()
+    playlist_position: int | None = None
 
 
 class ProgressStage(str, Enum):
@@ -212,3 +255,5 @@ class DownloadResult:
     output_validated: bool = False
     quality_report: QualityReport | None = None
     transfer_mode: str | None = None
+    sidecar_paths: tuple[Path, ...] = ()
+    advanced_summary: tuple[str, ...] = ()

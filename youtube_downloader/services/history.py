@@ -15,7 +15,7 @@ from youtube_downloader.core.errors import ErrorCode, InvalidMediaURL, redact_te
 from youtube_downloader.core.formats import requested_quality
 from youtube_downloader.core.models import DownloadRequest, DownloadResult, MediaType
 from youtube_downloader.core.operation import CancellationToken
-from .artifacts import PublicationProof
+from .artifacts import FileProof, PublicationProof
 from .component_store import safe_path
 
 if TYPE_CHECKING:
@@ -99,6 +99,17 @@ class HistoryItem:
         audio_format = request.audio_format.value
         format_name = ("mp4" if request.video_profile == "compatible_mp4" else "") if video else _format(audio_format)
         requested = _label(requested_quality(request).label) if video else audio_format.upper()
+        options = request.options
+        if options.bitrate_kbps is not None:
+            requested += f" · {options.bitrate_kbps} kb/sn"
+        if options.subtitle:
+            source = "manuel" if options.subtitle.source.value == "manual" else "otomatik"
+            mode = "gömülü" if options.subtitle_mode.value == "embed" else options.subtitle_mode.value.upper()
+            requested += f" · {options.subtitle.language} {source} {mode}"
+        if options.thumbnail:
+            requested += " · küçük resim"
+        if options.metadata:
+            requested += " · meta veri"
         return cls(origin, task_id, item_id, attempt_id, _label(title) or ("Video" if video else "Ses"),
                    _source(request.url, source_url), MediaType(request.media_type).value, format_name, requested,
                    _label(playlist_title), position)
@@ -118,12 +129,14 @@ def write_history(db, item: HistoryItem, status: str, *, proof: PublicationProof
     format_name = _format(Path(output).suffix.lstrip(".")) if output else item.format
     title = (_label(proof.title) or item.title) if proof else item.title
     actual = (_label(proof.actual_quality) or None) if proof else None
+    companions = json.dumps([{"path": value.destination, "size": value.file_stamp[2]} for value in proof.side_outputs]) \
+        if proof and proof.side_outputs else None
     db.execute("""INSERT INTO history (origin,task_id,item_id,attempt_id,title,url,media_type,format,requested,
-                  actual,output,size,file_stamp,ended_at,status,error,partial,playlist_title,position)
-                  VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                  actual,output,size,file_stamp,ended_at,status,error,partial,playlist_title,position,companions)
+                  VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                (*item.key, title, item.url, item.media_type, format_name, item.requested, actual,
                 output, proof.file_stamp[2] if proof else None, json.dumps(proof.file_stamp) if proof else None,
-                ended_at or _now(), status, _error(error), partial, item.playlist_title or None, item.position))
+                ended_at or _now(), status, _error(error), partial, item.playlist_title or None, item.position, companions))
 
 
 def mark_partial(db, origin: str, task_id: str, attempt_id: str) -> None:
@@ -134,7 +147,10 @@ def mark_partial(db, origin: str, task_id: str, attempt_id: str) -> None:
 def read_proof(value: str) -> PublicationProof:
     data = json.loads(value)
     return PublicationProof(data["destination"], tuple(data["directory_identity"]), tuple(data["file_stamp"]),
-                            data["sha256"], data.get("title", ""), data.get("actual_quality", ""))
+                            data["sha256"], data.get("title", ""), data.get("actual_quality", ""),
+                            tuple(FileProof(item["destination"], tuple(item["directory_identity"]),
+                                            tuple(item["file_stamp"]), item["sha256"])
+                                  for item in data.get("side_outputs", ())))
 
 
 def backfill_history(db) -> None:
@@ -260,10 +276,20 @@ class HistoryService:
             return path
         raise QueueError("Kayıtlı dosya veya klasör açılamıyor.")
 
+    def check_immediate(self, item: HistoryItem) -> None:
+        with self.store._session() as db:
+            self._check_pending(db, item)
+
+    def _check_pending(self, db, item: HistoryItem) -> None:
+        if self._seen(db, item):
+            raise QueueError("Bu deneme geçmişte zaten sonuçlandı.")
+        if db.execute("""SELECT 1 FROM immediate_publications WHERE task_id=? AND item_id=? AND attempt_id!=?""",
+                      item.key[1:]).fetchone():
+            raise QueueError("Önceki yayımlama seti doğrulanmadı. Dosyalar korundu.")
+
     def prepare_immediate(self, item: HistoryItem, proof: PublicationProof) -> None:
         with self.store._session(write=True) as db:
-            if self._seen(db, item):
-                raise QueueError("Bu deneme geçmişte zaten sonuçlandı.")
+            self._check_pending(db, item)
             db.execute("""INSERT INTO immediate_publications VALUES (?,?,?,?,?,?)
                           ON CONFLICT(task_id,item_id,attempt_id) DO UPDATE SET proof=excluded.proof""",
                        (*item.key[1:], json.dumps(asdict(item)), json.dumps(asdict(proof)), _now()))
@@ -278,7 +304,7 @@ class HistoryService:
                 if not (row and result.output_validated and result.output_path):
                     raise QueueError("Tamamlanan dosyanın geçmiş kaydı doğrulanamadı.")
                 proof = read_proof(row["proof"])
-                if Path(proof.destination) != result.output_path:
+                if Path(proof.destination) != result.output_path or proof.sidecar_paths != result.sidecar_paths:
                     raise QueueError("Tamamlanan dosyanın geçmiş yolu eşleşmedi.")
                 write_history(db, replace(item, title=_label(result.title) or item.title), "completed", proof=proof)
                 db.execute("DELETE FROM immediate_publications WHERE (task_id,item_id,attempt_id)=(?,?,?)", item.key[1:])
@@ -306,4 +332,5 @@ class HistoryService:
             if not proof.matches(Path(proof.destination).parent, token):
                 continue
             item = HistoryItem(**json.loads(row["metadata"]))
-            self.finish_immediate(item, DownloadResult(True, item.title, Path(proof.destination), output_validated=True))
+            self.finish_immediate(item, DownloadResult(True, item.title, Path(proof.destination), output_validated=True,
+                                                       sidecar_paths=proof.sidecar_paths))
