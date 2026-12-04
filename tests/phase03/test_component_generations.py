@@ -100,6 +100,27 @@ def test_startup_rejects_tampered_generation_and_recovers_prior_set(managed):
     assert not reopened.snapshot()[2]
 
 
+def test_probe_runs_in_unreferenced_generation_without_needing_a_rename_afterward(managed, monkeypatch):
+    dependencies, service, version = managed
+    assert service.repair({"yt-dlp"}).success
+    old = Path(dependencies.standalone_path())
+    version["tag"] = "2026.12.02"
+    probed = []
+
+    def probe(_name, path, asset, _token):
+        assert path.parent == dependencies.managed_store.generations
+        assert Path(dependencies.standalone_path()) == old
+        probed.append(path)
+        return asset.tag
+
+    monkeypatch.setattr(service, "_probe", probe)
+    assert service.repair({"yt-dlp"}).success
+    installed = Path(dependencies.standalone_path())
+    assert probed == [installed.parent]
+    assert installed.read_bytes() == b"2026.12.02"
+    assert old.read_bytes() == b"2026.12.01"
+
+
 def test_incomplete_generation_and_concurrent_writer_are_excluded(managed):
     dependencies, service, _ = managed
     assert service.repair({"yt-dlp"}).success

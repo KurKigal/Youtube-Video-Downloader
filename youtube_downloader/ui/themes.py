@@ -121,10 +121,12 @@ QToolTip { background: $surface; color: $text; border: 1px solid $control; paddi
 
 
 def configure_application(app):
-    app.setStyle("Fusion")
+    if app.style().objectName().casefold() != "fusion":
+        app.setStyle("Fusion")
     font = QFont("Segoe UI") if sys.platform == "win32" else QFontDatabase.systemFont(QFontDatabase.SystemFont.GeneralFont)
     font.setPointSize(10)
-    app.setFont(font)
+    if app.font() != font:
+        app.setFont(font)
 
 
 class ThemeController(QObject):

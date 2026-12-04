@@ -297,6 +297,22 @@ def test_stab004_real_qthread_exception_settles_and_releases_registry(window, ap
     assert window.download_page.analyze_button.isEnabled()
 
 
+def test_finished_thread_releases_registry_without_queued_delivery(window, app, tmp_path):
+    service = start_blocked(window, OperationKind.ANALYSIS, tmp_path)
+    pump_until(app, service.started.is_set)
+    active = window._active_operation
+    active.thread.finished.disconnect(window._operation_thread_finished)
+    active.worker.terminal.disconnect(window._operation_terminal)
+    settled = QSignalSpy(window.operation_settled)
+
+    window.cancel_download()
+    pump_until(app, lambda: window._active_operation is None)
+    assert settled.count() == 1
+    assert settled.at(0)[0].operation_id == active.operation_id
+    assert settled.at(0)[0].state is OperationState.CANCELLED
+    assert not window._operation_cleanup_timer.isActive()
+
+
 def test_stab003_worker_initialization_failure_restores_idle(window, monkeypatch):
     def fail(*args, **kwargs):
         raise PermissionError("synthetic worker initialization failure")

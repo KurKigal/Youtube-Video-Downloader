@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+import os
 import sqlite3
 import subprocess
 import sys
@@ -143,7 +144,10 @@ with store.runner():
     time.sleep(30)
 """
     ready = tmp_path / "claimed"
-    child = subprocess.Popen([sys.executable, "-c", script, str(store.path), str(ready)])
+    # The Windows virtual-environment launcher does not own the byte-range lock.
+    interpreter = getattr(sys, "_base_executable", sys.executable)
+    environment = dict(os.environ, PYTHONPATH=os.pathsep.join(path for path in sys.path if path))
+    child = subprocess.Popen([interpreter, "-c", script, str(store.path), str(ready)], env=environment)
     try:
         deadline = monotonic() + 5
         while not ready.exists() and child.poll() is None and monotonic() < deadline:

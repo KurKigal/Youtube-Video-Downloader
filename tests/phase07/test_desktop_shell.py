@@ -160,6 +160,14 @@ def test_larger_font_keeps_core_actions_inside_compact_window(desktop):
         assert button.mapTo(window, button.rect().bottomRight()).x() < window.width(), key
 
 
+def test_configuring_existing_application_keeps_the_active_style(desktop):
+    app, _ = desktop
+    style = app.style()
+    assert style.objectName().casefold() == "fusion"
+    configure_application(app)
+    assert app.style() is style
+
+
 def test_themes_have_readable_text_control_boundaries_and_focus():
     def luminance(color):
         channels = [int(color[index:index + 2], 16) / 255 for index in (1, 3, 5)]

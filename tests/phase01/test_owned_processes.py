@@ -32,7 +32,8 @@ def test_late_cancellation_preserves_authorized_commit_and_stops_next_item():
 
 @pytest.mark.parametrize("cancel", [True, False], ids=["cancel", "timeout"])
 def test_owned_child_is_reaped_and_unrelated_child_remains_running(monkeypatch, cancel):
-    command = [sys.executable, "-c", "import time; time.sleep(30)"]
+    interpreter = getattr(sys, "_base_executable", sys.executable)
+    command = [interpreter, "-c", "import time; time.sleep(30)"]
     spawn = subprocess.Popen
     unrelated = spawn(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     started = threading.Event()

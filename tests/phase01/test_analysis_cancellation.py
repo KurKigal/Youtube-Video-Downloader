@@ -86,3 +86,23 @@ def test_cancel_after_thumbnail_request_closes_response_and_rejects_payload(monk
     with pytest.raises(OperationCancelled):
         fetch_thumbnail("https://example.invalid/image", token=token)
     assert closed == [True]
+
+
+def test_thumbnail_reads_only_the_bounded_stream(monkeypatch):
+    monkeypatch.setattr(thumbnail_module, "_MAX_THUMBNAIL_BYTES", 4)
+    closed = []
+
+    def chunks(*, chunk_size):
+        assert chunk_size == 64 * 1024
+        yield b"abcd"
+        yield b"e"
+        pytest.fail("Thumbnail reader pulled more data after reaching the cap")
+
+    def get(_url, *, stream, timeout):
+        assert stream and timeout == (5, 10)
+        return SimpleNamespace(iter_content=chunks, raise_for_status=lambda: None,
+                               close=lambda: closed.append(True))
+
+    monkeypatch.setattr(thumbnail_module.requests, "get", get)
+    assert fetch_thumbnail("https://example.invalid/image") is None
+    assert closed == [True]

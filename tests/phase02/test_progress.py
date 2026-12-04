@@ -98,7 +98,9 @@ def test_eng006_streamed_process_stdout_observer_cancellation_reaps_owned_child(
         token.check()
 
     monkeypatch.setattr(processes.subprocess, "Popen", capture)
-    command = [sys.executable, "-c", "import time; print('progress=continue', flush=True); time.sleep(20)"]
+    # Use the interpreter itself to exercise direct-child cleanup on Windows.
+    interpreter = getattr(sys, "_base_executable", sys.executable)
+    command = [interpreter, "-c", "import time; print('progress=continue', flush=True); time.sleep(20)"]
     with pytest.raises(OperationCancelled):
         processes.run_owned(command, token, timeout=4, on_stdout=stop)
     assert len(started) == 1 and started[0].poll() is not None

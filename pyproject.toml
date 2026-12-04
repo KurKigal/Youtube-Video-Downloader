@@ -8,9 +8,13 @@ version = "2.0.2"
 description = "Cross-platform PySide6 desktop frontend for yt-dlp"
 requires-python = ">=3.12"
 dependencies = [
-  "PySide6>=6.8,<7",
+  "PySide6>=6.11.3,<7",
   "requests>=2.32,<3",
   "yt-dlp[default]",
+  "urllib3>=2.8,<3",
+  "certifi>=2026.10.19",
+  "brotli>=1.2.1; implementation_name == 'cpython' and sys_platform != 'ios'",
+  "brotlicffi>=1.2.1.0; implementation_name != 'cpython'",
 ]
 
 [project.optional-dependencies]

@@ -252,14 +252,21 @@ class ManagedComponentService(DependencyRepairService):
             for filename in files:
                 with (prepared / filename).open("r+b") as handle:
                     os.fsync(handle.fileno())
-            self._emit(on_progress, name, "Bileşen çalıştırılarak doğrulanıyor…", 85)
-            version = self._probe(name, prepared, asset, token)
-            entry = {"version": version, "generation": uuid4().hex, "source": asset.url,
-                     "asset_sha256": asset.digest, "release": asset.tag,
-                     "files": files}
+            generation = uuid4().hex
+            candidate = store.generations / generation
+            # Windows can hold a directory after running its executables. Place the
+            # verified bytes first, then probe while the generation is still unreferenced.
             token.check()
-            prepared.rename(store.generations / entry["generation"])
-            return entry
+            prepared.rename(candidate)
+            try:
+                self._emit(on_progress, name, "Bileşen çalıştırılarak doğrulanıyor…", 85)
+                version = self._probe(name, candidate, asset, token)
+                token.check()
+            except Exception:
+                shutil.rmtree(candidate, ignore_errors=True)
+                raise
+            return {"version": version, "generation": generation, "source": asset.url,
+                    "asset_sha256": asset.digest, "release": asset.tag, "files": files}
 
     def _probe(self, name, prepared, asset, token) -> str:
         if name == "yt-dlp":

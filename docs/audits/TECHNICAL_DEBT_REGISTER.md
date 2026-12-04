@@ -214,3 +214,11 @@ See the [Phase 03 implementation report](../reports/PHASE_03_IMPLEMENTATION_REPO
 - SEC-003 is addressed for Phase 09 logs and copied diagnostics. Logs accept operation names, lifecycle events and classified codes. The summary uses allowlisted fields and version tokens. Activity details still use the existing local presentation and redaction policy. Phase 10 retains the wider error-surface review.
 - STAB-002 covers hiding with work in flight, restoring after tray loss and explicit exit through the operation registry. Targeted Qt cases cover active work and a Windows session verifies idle hide, restore and exit.
 - UI-001 adds an opt-in clipboard and tray policy, validated desktop input, app-local keyboard actions and bilingual aggregate notifications. Native toast display, cross-app drag and drop, and Linux desktop coverage remain open. See the [Phase 09 report](../reports/PHASE_09_IMPLEMENTATION_REPORT.md).
+
+## Phase 10 disposition
+
+- SEC-004 now enforces the thumbnail response limit as bytes arrive. Cancellation and response closure remain covered. The display still uses Qt's image decoder, which belongs in the final platform dependency review.
+- STAB-001 and STAB-002 retain thread ownership until native completion. The registry can settle a stored result if queued completion delivery is missing. App style setup avoids resetting the active Fusion style on repeated initialization.
+- DEP-001 and DEP-003 use the same manifest authority for managed generations. Native FFmpeg installation now probes in the candidate's permanent directory before manifest activation, avoiding the Windows rename failure after probing. Live Windows component checks, rollback and engine evidence are in the Phase 10 report.
+- DEP-002 and BUILD-001 remain release gates. Reviewed minimum versions address the advisories listed in the report. The internal candidate preceded these corrections and includes Qt Virtual Keyboard and Mutagen. An exact artifact and license inventory, source obligations, icon provenance and fresh patched Windows and Linux verification are pending.
+- BUILD-003 remains open for native Linux evidence. The bounded Windows smoke and controlled process interruptions leave physical theme/input, network-volume and power-loss checks open. See the [Phase 10 report](../reports/PHASE_10_QA_AND_RELEASE_READINESS_REPORT.md).

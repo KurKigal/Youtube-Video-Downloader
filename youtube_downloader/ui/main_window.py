@@ -111,6 +111,9 @@ class MainWindow(QMainWindow):
         self._geometry_timer.setSingleShot(True)
         self._geometry_timer.setInterval(400)
         self._geometry_timer.timeout.connect(self._save_geometry)
+        self._operation_cleanup_timer = QTimer(self)
+        self._operation_cleanup_timer.setInterval(100)
+        self._operation_cleanup_timer.timeout.connect(self._check_operation_cleanup)
 
         self._build_ui()
         self.desktop = DesktopIntegration(self)
@@ -537,6 +540,7 @@ class MainWindow(QMainWindow):
             worker.terminal.connect(thread.quit, Qt.ConnectionType.DirectConnection)
             thread.finished.connect(worker.deleteLater)
             thread.finished.connect(self._operation_thread_finished, Qt.ConnectionType.QueuedConnection)
+            self._operation_cleanup_timer.start()
             thread.start()
             return True
         except Exception as exc:
@@ -585,6 +589,12 @@ class MainWindow(QMainWindow):
             return
         self._finish_stopped_operation(active.operation_id)
 
+    def _check_operation_cleanup(self) -> None:
+        active = self._active_operation
+        # Keep the registry recoverable if the queued finished signal is lost.
+        if active is not None and active.thread is not None and active.thread.isFinished():
+            self._finish_stopped_operation(active.operation_id)
+
     def _finish_stopped_operation(self, operation_id: str) -> None:
         active = self._active_operation
         if active is None or active.operation_id != operation_id:
@@ -593,6 +603,7 @@ class MainWindow(QMainWindow):
             # finished may precede native thread-local cleanup. Poll without blocking Qt.
             QTimer.singleShot(10, lambda: self._finish_stopped_operation(operation_id))
             return
+        self._operation_cleanup_timer.stop()
         outcome = active.terminal or getattr(active.worker, "outcome", None)
         if outcome is None:
             outcome = OperationOutcome(operation_id, active.kind, OperationState.FAILED,
