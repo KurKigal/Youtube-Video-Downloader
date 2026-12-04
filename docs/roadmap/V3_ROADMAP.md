@@ -66,6 +66,7 @@ Global constraints: retain PySide6, current source and functionality; local-firs
 - Deliverables: modular pages/components/dialogs/themes with existing workflows preserved, approved visual baselines.
 - Risks/rollback: signal reconnection, lost selection/focus, scaling regressions. Move one page at a time; revert UI layer without state/storage downgrade.
 - Gate: keyboard flow, contrast, long-text/scaling and parity tests on Windows/Linux; business operations remain outside widget code.
+- Implementation evidence: [Phase 07 report](../reports/PHASE_07_IMPLEMENTATION_REPORT.md) records targeted regression results and Windows captures. Native Linux, screen-reader and owner visual review remain open.
 
 ## Phase 08 — Settings & Localization
 

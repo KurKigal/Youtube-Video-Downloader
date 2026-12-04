@@ -3,7 +3,7 @@ from threading import Event
 from time import monotonic, sleep
 from types import SimpleNamespace
 
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QMessageBox
 
 from youtube_downloader.core.download_queue import QueueAddition, TaskState
 from youtube_downloader.core.models import DownloadProgress, DownloadRequest, DownloadResult, MediaType, ProgressStage
@@ -45,9 +45,9 @@ def test_queue_window_add_order_start_cancel_and_clear(tmp_path, monkeypatch):
             return DownloadResult(True, "Fixture", final, output_validated=True)
 
     view.backend = Backend()
-    from youtube_downloader.ui import queue_panel
+    from youtube_downloader.ui import main_window
     opened = []
-    monkeypatch.setattr(queue_panel, "QDesktopServices", SimpleNamespace(openUrl=lambda url: opened.append(url.toLocalFile()) or True))
+    monkeypatch.setattr(main_window, "QDesktopServices", SimpleNamespace(openUrl=lambda url: opened.append(url.toLocalFile()) or True))
     view.show()
     try:
         panel.input.setPlainText("https://youtu.be/abcdefghijk\nhttps://youtu.be/0123456789A")
@@ -59,7 +59,7 @@ def test_queue_window_add_order_start_cancel_and_clear(tmp_path, monkeypatch):
         _pump(app, lambda: panel.tasks[0].id == second and view._active_operation is None)
         panel.buttons["start"].click()
         _pump(app, lambda: started.is_set() and "3 KiB/s" in panel.rows[second].text(3))
-        assert panel.buttons["cancel"].isEnabled() and not view.components_button.isEnabled()
+        assert panel.buttons["cancel"].isEnabled() and not view.engine_page.buttons["check-engine"].isEnabled()
         assert not panel.buttons["remove"].isEnabled()
         view._queue_action("remove", first)
         panel.buttons["cancel"].click()
@@ -74,8 +74,14 @@ def test_queue_window_add_order_start_cancel_and_clear(tmp_path, monkeypatch):
         files = tuple(task.items[0].output for task in panel.tasks)
         panel.tree.setCurrentItem(panel.rows[second])
         panel.buttons["open"].click()
+        _pump(app, lambda: view._active_operation is None and len(opened) == 1)
         panel.buttons["folder"].click()
+        _pump(app, lambda: view._active_operation is None and len(opened) == 2)
         assert [Path(path) for path in opened] == [files[0], files[0].parent]
+        monkeypatch.setattr(QMessageBox, "question", lambda *_: QMessageBox.StandardButton.No)
+        panel.buttons["clear"].click()
+        assert len(panel.tasks) == 2 and view._active_operation is None
+        monkeypatch.setattr(QMessageBox, "question", lambda *_: QMessageBox.StandardButton.Yes)
         panel.buttons["clear"].click()
         _pump(app, lambda: not panel.tasks and view._active_operation is None)
         assert all(path.read_bytes() == b"verified fixture" for path in files)

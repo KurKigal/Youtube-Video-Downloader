@@ -7,31 +7,8 @@ from pathlib import Path
 from uuid import uuid4
 
 from PySide6.QtCore import QEvent, Qt, QThread, QTimer, QUrl, Signal, Slot
-from PySide6.QtGui import QDesktopServices, QFont, QPixmap
-from PySide6.QtWidgets import (
-    QAbstractItemView,
-    QApplication,
-    QCheckBox,
-    QComboBox,
-    QFileDialog,
-    QFrame,
-    QGridLayout,
-    QHeaderView,
-    QHBoxLayout,
-    QLabel,
-    QLineEdit,
-    QMenu,
-    QMainWindow,
-    QMessageBox,
-    QProgressBar,
-    QPushButton,
-    QScrollArea,
-    QSizePolicy,
-    QTableWidget,
-    QTableWidgetItem,
-    QVBoxLayout,
-    QWidget,
-)
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtWidgets import QApplication, QFileDialog, QMainWindow, QMessageBox, QStyle, QTableWidgetItem
 
 from youtube_downloader.core.batch import AttemptKind, DownloadAttempt, DownloadAttemptResult, DownloadBatch
 from youtube_downloader.core.download_queue import QueueAddition, QueueEntry
@@ -55,227 +32,16 @@ from youtube_downloader.services.queue_manager import QueueManager, QueueProgres
 from youtube_downloader.services.queue_store import QueueStore
 from youtube_downloader.ui.queue_panel import QueuePanel
 from youtube_downloader.ui.history_panel import HistoryPanel
-from youtube_downloader.ui.advanced_options import AdvancedOptionsPanel
+from youtube_downloader.ui.pages.download_page import DownloadPage
+from youtube_downloader.ui.pages.engine_page import EnginePage
+from youtube_downloader.ui.pages.settings_page import SettingsPage
+from youtube_downloader.ui.shell import ActivityPanel, DesktopShell
+from youtube_downloader.ui.themes import configure_application
 from youtube_downloader.ui.workers import (
-    AnalysisWorker, DependencyRepairWorker, DownloadWorker,
+    AnalysisWorker, ComponentRepairOutcome, ComponentSnapshot, ComponentStatusOutcome, ComponentStatusWorker,
+    DependencyRepairWorker, DownloadWorker,
     HistoryOutcome, HistoryWorker, OperationKind, OperationOutcome, OperationState, QueueOutcome, QueueWorker,
 )
-
-
-APP_STYLE = """
-QMainWindow, QWidget#Root, QScrollArea, QScrollArea > QWidget > QWidget {
-    background: #080d14;
-}
-QWidget {
-    color: #edf2f8;
-    font-family: "Segoe UI", "Inter", sans-serif;
-    font-size: 13px;
-}
-QLabel { background: transparent; }
-QFrame#Card {
-    background: #101722;
-    border: 1px solid #202b3a;
-    border-radius: 16px;
-}
-QLabel#Title {
-    color: #f8fafc;
-    font-size: 26px;
-    font-weight: 700;
-}
-QLabel#Subtitle, QLabel#Muted {
-    color: #8f9caf;
-}
-QLabel#Section {
-    color: #f5f8fc;
-    font-size: 15px;
-    font-weight: 700;
-}
-QLabel#FieldLabel {
-    color: #aab5c5;
-    font-size: 12px;
-    font-weight: 600;
-}
-QLabel#MediaTitle {
-    color: #f5f8fc;
-    font-size: 16px;
-    font-weight: 650;
-}
-QLabel#EngineStatus {
-    background: #0c1917;
-    border: 1px solid #1e4b3e;
-    border-radius: 12px;
-    color: #76e4b4;
-    padding: 7px 11px;
-    font-size: 12px;
-    font-weight: 600;
-}
-QLabel#EngineStatus[state="warning"] {
-    background: #201710;
-    border-color: #67411d;
-    color: #ffb66e;
-}
-QLabel#Thumbnail {
-    background: #0a1018;
-    border: 1px solid #1a2533;
-    border-radius: 13px;
-    color: #5f6c7d;
-}
-QLineEdit, QComboBox {
-    background: #0b121c;
-    border: 1px solid #29384b;
-    border-radius: 10px;
-    padding: 9px 12px;
-    min-height: 24px;
-    selection-background-color: #2f75e8;
-}
-QLineEdit:hover, QComboBox:hover {
-    border-color: #3b4d65;
-}
-QLineEdit:focus, QComboBox:focus {
-    border-color: #4b8cff;
-}
-QLineEdit:read-only {
-    color: #a8b4c5;
-    background: #0a1018;
-}
-QComboBox::drop-down {
-    border: 0;
-    width: 30px;
-}
-QComboBox QAbstractItemView {
-    background: #111927;
-    color: #edf2f8;
-    border: 1px solid #2b394d;
-    selection-background-color: #244f8f;
-    outline: 0;
-    padding: 4px;
-}
-QPushButton {
-    background: #172231;
-    border: 1px solid #2b3a4f;
-    border-radius: 10px;
-    color: #e7edf5;
-    padding: 9px 15px;
-    min-height: 24px;
-    font-weight: 600;
-}
-QPushButton:hover {
-    background: #1d2b3e;
-    border-color: #3c506b;
-}
-QPushButton:pressed {
-    background: #121d2b;
-}
-QPushButton#Primary {
-    background: #3d7eff;
-    border-color: #4c8cff;
-    color: white;
-    font-weight: 700;
-}
-QPushButton#Primary:hover {
-    background: #4b89ff;
-}
-QPushButton#Danger {
-    background: #24161a;
-    border-color: #63313a;
-    color: #ff8d9b;
-}
-QPushButton#Ghost {
-    background: transparent;
-    border-color: #29384b;
-    color: #aeb9c9;
-    padding: 6px 10px;
-    min-height: 20px;
-    font-size: 12px;
-}
-QPushButton:disabled {
-    background: #101722;
-    border-color: #1c2634;
-    color: #566274;
-}
-QProgressBar {
-    background: #0a1018;
-    border: 1px solid #263447;
-    border-radius: 6px;
-    min-height: 10px;
-    max-height: 10px;
-    text-align: center;
-}
-QProgressBar::chunk {
-    background: #3d7eff;
-    border-radius: 5px;
-}
-QTableWidget {
-    background: #0b121c;
-    alternate-background-color: #0d1520;
-    border: 1px solid #29384b;
-    border-radius: 10px;
-    gridline-color: #1c2735;
-    selection-background-color: #1d447a;
-    selection-color: #ffffff;
-}
-QHeaderView::section {
-    background: #121b28;
-    color: #9eabbd;
-    border: 0;
-    border-bottom: 1px solid #29384b;
-    padding: 8px;
-    font-weight: 600;
-}
-QScrollBar:vertical {
-    background: #080d14;
-    width: 10px;
-    margin: 2px;
-}
-QScrollBar::handle:vertical {
-    background: #263447;
-    min-height: 30px;
-    border-radius: 5px;
-}
-QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
-    height: 0;
-}
-"""
-
-
-class ThumbnailLabel(QLabel):
-    def __init__(self, text: str = "Önizleme"):
-        super().__init__(text)
-        self._source_pixmap: QPixmap | None = None
-        self.setObjectName("Thumbnail")
-        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.setMinimumSize(360, 203)
-        self.setMaximumHeight(320)
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-
-    def set_image_bytes(self, payload: bytes | None) -> None:
-        if not payload:
-            self._source_pixmap = None
-            self.clear()
-            self.setText("Önizleme")
-            return
-        pixmap = QPixmap()
-        if pixmap.loadFromData(payload):
-            self._source_pixmap = pixmap
-            self._render_pixmap()
-
-    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt API name
-        super().resizeEvent(event)
-        self._render_pixmap()
-
-    def _render_pixmap(self) -> None:
-        if not self._source_pixmap or self._source_pixmap.isNull():
-            return
-        target = self.contentsRect().size()
-        if target.width() <= 0 or target.height() <= 0:
-            return
-        self.setPixmap(
-            self._source_pixmap.scaled(
-                target,
-                Qt.AspectRatioMode.KeepAspectRatio,
-                Qt.TransformationMode.SmoothTransformation,
-            )
-        )
 
 
 @dataclass(slots=True)
@@ -295,7 +61,7 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.setWindowTitle("YouTube Downloader V2")
         self.setMinimumSize(720, 560)
-        self._body_is_stacked = False
+        self._history_pending = False
 
         self.dependencies = DependencyService()
         self.analyzer = MediaAnalyzer(self.dependencies)
@@ -316,304 +82,55 @@ class MainWindow(QMainWindow):
         self._startup_repair_prompt_shown = False
         self._retry_action_after_repair: str | DownloadAttempt | None = None
         self._dependency_statuses = {}
+        self._can_rollback = False
         self.save_path = Path.home() / "Downloads"
         if not self.save_path.exists():
             self.save_path = Path.home()
 
         self._build_ui()
-        self._refresh_dependencies()
         self._sync_operation_controls()
         QApplication.instance().installEventFilter(self)
 
     def _build_ui(self) -> None:
-        scroll = QScrollArea()
-        self.main_scroll = scroll
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.setCentralWidget(scroll)
+        self.download_page = DownloadPage(self.save_path, queue_available=self.queue_store is not None)
+        self.engine_page = EnginePage()
+        self.settings_page = SettingsPage()
+        self.activity = ActivityPanel(
+            self.cancel_download,
+            lambda: self._retry_download(AttemptKind.FAILED),
+            lambda: self._retry_download(AttemptKind.CANCELLED),
+        )
+        download = self.download_page
+        download.analyze_requested.connect(self.analyze_url)
+        download.download_requested.connect(self.start_download)
+        download.enqueue_requested.connect(lambda: self._queue_action("selection"))
+        download.folder_requested.connect(self.choose_folder)
+        download.options_changed.connect(self._sync_option_visibility)
+        download.quality_changed.connect(self._quality_changed)
+        download.estimate_changed.connect(self._update_size_estimate)
+        download.authentication_changed.connect(self._authentication_changed)
+        download.filter_changed.connect(self._filter_playlist)
+        download.select_playlist.connect(self._set_playlist_checks)
+        self.engine_page.standalone_option.toggled.connect(self._authentication_changed)
+        self.engine_page.action_requested.connect(self._component_action)
 
-        root = QWidget()
-        root.setObjectName("Root")
-        scroll.setWidget(root)
-
-        outer = QVBoxLayout(root)
-        outer.setContentsMargins(30, 24, 30, 26)
-        outer.setSpacing(16)
-
-        header = QHBoxLayout()
-        header.setSpacing(16)
-        title_box = QVBoxLayout()
-        title_box.setSpacing(4)
-        title = QLabel("YouTube Downloader")
-        title.setObjectName("Title")
-        subtitle = QLabel("Video ve sesi doğru kaliteyle indir. Format seçimini ve dönüştürmeyi uygulama yönetsin.")
-        subtitle.setObjectName("Subtitle")
-        title_box.addWidget(title)
-        title_box.addWidget(subtitle)
-        header.addLayout(title_box)
-        header.addStretch(1)
-        self.engine_label = QLabel("Motor kontrol ediliyor…")
-        self.engine_label.setObjectName("EngineStatus")
-        self.engine_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        header.addWidget(self.engine_label, 0, Qt.AlignmentFlag.AlignTop)
-        self.components_button = QPushButton("Bileşenler")
-        self.components_button.setObjectName("Ghost")
-        self.components_button.clicked.connect(self._manage_components)
-        header.addWidget(self.components_button, 0, Qt.AlignmentFlag.AlignTop)
-        if self.history is not None:
-            self.history_button = QPushButton("Geçmiş")
-            self.history_button.setObjectName("Ghost")
-            self.history_button.clicked.connect(self._toggle_history)
-            header.addWidget(self.history_button, 0, Qt.AlignmentFlag.AlignTop)
-        outer.addLayout(header)
-
-        url_card = self._card()
-        url_layout = QHBoxLayout(url_card)
-        url_layout.setContentsMargins(16, 14, 16, 14)
-        url_layout.setSpacing(10)
-        self.url_input = QLineEdit()
-        self.url_input.setPlaceholderText("YouTube video, Shorts veya playlist bağlantısını yapıştır…")
-        self.url_input.setClearButtonEnabled(True)
-        self.url_input.returnPressed.connect(self.analyze_url)
-        self.analyze_button = QPushButton("Analiz Et")
-        self.analyze_button.setObjectName("Primary")
-        self.analyze_button.setMinimumWidth(112)
-        self.analyze_button.clicked.connect(self.analyze_url)
-        url_layout.addWidget(self.url_input, 1)
-        url_layout.addWidget(self.analyze_button)
-        outer.addWidget(url_card)
-
-        self.body_layout = QGridLayout()
-        self.body_layout.setHorizontalSpacing(16)
-        self.body_layout.setVerticalSpacing(16)
-        outer.addLayout(self.body_layout)
-
-        self.preview_card = self._card()
-        preview_layout = QVBoxLayout(self.preview_card)
-        preview_layout.setContentsMargins(18, 18, 18, 18)
-        preview_layout.setSpacing(12)
-        self.thumbnail = ThumbnailLabel()
-        preview_layout.addWidget(self.thumbnail, 1)
-
-        self.media_title = QLabel("Henüz bağlantı analiz edilmedi")
-        self.media_title.setObjectName("MediaTitle")
-        self.media_title.setWordWrap(True)
-        self.media_title.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.media_meta = QLabel("Bağlantıyı yapıştırıp Analiz Et'e bas.")
-        self.media_meta.setObjectName("Muted")
-        self.media_meta.setWordWrap(True)
-        preview_layout.addWidget(self.media_title)
-        preview_layout.addWidget(self.media_meta)
-        self.body_layout.addWidget(self.preview_card, 0, 0)
-
-        self.options_card = self._card()
-        self.options_card.setMinimumWidth(0)
-        options = QVBoxLayout(self.options_card)
-        options.setContentsMargins(18, 18, 18, 18)
-        options.setSpacing(0)
-        options.addWidget(self._section_label("İndirme ayarları"))
-        options.addSpacing(14)
-
-        self.media_type = QComboBox()
-        self.media_type.addItem("Video", MediaType.VIDEO)
-        self.media_type.addItem("Sadece ses", MediaType.AUDIO)
-        self.media_type.currentIndexChanged.connect(self._sync_option_visibility)
-        self._add_field(options, "Tür", self.media_type)
-
-        self.quality_combo = QComboBox()
-        self.quality_combo.setEnabled(False)
-        self.quality_label = self._add_field(options, "Kalite", self.quality_combo)
-        self.quality_fallback = QCheckBox("Tam seçim yoksa aynı çözünürlükte veya daha düşük kaliteye izin ver")
-        self.quality_fallback.setToolTip("Alternatif kullanılırsa seçilen kaynak ve çıktı kalitesi sonuçta gösterilir.")
-        self.quality_fallback.hide()
-        options.addWidget(self.quality_fallback)
-        self.quality_combo.currentIndexChanged.connect(self._quality_changed)
-
-        self.profile_combo = QComboBox()
-        self.profile_combo.addItem("Uyumlu MP4 · H.264/AAC çıktı", VideoProfile.COMPATIBLE_MP4)
-        self.profile_combo.addItem("En iyi kalite · kaynak codec'leri", VideoProfile.BEST_QUALITY)
-        self.profile_combo.addItem("Orijinale yakın · minimum müdahale", VideoProfile.ORIGINAL)
-        self.profile_label = self._add_field(options, "Video profili", self.profile_combo)
-
-        self.audio_combo = QComboBox()
-        self.audio_combo.addItem("MP3", AudioFormat.MP3)
-        self.audio_combo.addItem("M4A", AudioFormat.M4A)
-        self.audio_combo.addItem("Opus", AudioFormat.OPUS)
-        self.audio_combo.addItem("FLAC", AudioFormat.FLAC)
-        self.audio_combo.addItem("WAV", AudioFormat.WAV)
-        self.audio_combo.addItem("En iyi ses · dönüştürme yok", AudioFormat.BEST)
-        self.audio_label = self._add_field(options, "Ses formatı", self.audio_combo)
-        self.audio_combo.currentIndexChanged.connect(self._sync_option_visibility)
-
-        self.cookies_combo = QComboBox()
-        self.cookies_combo.addItem("Oturum kullanma", None)
-        self.cookies_combo.addItem("Chrome çerezleri", "chrome")
-        self.cookies_combo.addItem("Edge çerezleri", "edge")
-        self.cookies_combo.addItem("Firefox çerezleri", "firefox")
-        self.cookies_combo.addItem("Brave çerezleri", "brave")
-        self.cookies_combo.currentIndexChanged.connect(self._authentication_changed)
-        self._add_field(options, "Oturum / kısıtlı videolar", self.cookies_combo)
-        self.standalone_option = QCheckBox("Bağımsız yt-dlp motorunu kullan")
-        self.standalone_option.setToolTip("Uygun doğrudan aktarımlar baştan başlar. Diğer formatlarda gömülü motor kullanılır.")
-        self.standalone_option.toggled.connect(self._authentication_changed)
-        options.addWidget(self.standalone_option)
-        self.advanced_options = AdvancedOptionsPanel()
-        self.advanced_options.changed.connect(self._update_size_estimate)
-        self.profile_combo.currentIndexChanged.connect(self._update_size_estimate)
-        self.quality_fallback.toggled.connect(self._update_size_estimate)
-        options.addWidget(self.advanced_options)
-
-        path_label = self._field_label("Kayıt konumu")
-        options.addWidget(path_label)
-        options.addSpacing(6)
-        path_row = QHBoxLayout()
-        path_row.setSpacing(8)
-        self.path_display = QLineEdit(str(self.save_path))
-        self.path_display.setReadOnly(True)
-        self.path_display.setToolTip(str(self.save_path))
-        browse = QPushButton("Klasör seç")
-        browse.setMinimumWidth(96)
-        browse.clicked.connect(self.choose_folder)
-        path_row.addWidget(self.path_display, 1)
-        path_row.addWidget(browse)
-        options.addLayout(path_row)
-        options.addSpacing(16)
-
-        self.download_button = QPushButton("İndir")
-        self.download_button.setObjectName("Primary")
-        self.download_button.setMinimumHeight(42)
-        self.download_button.setEnabled(False)
-        self.download_button.clicked.connect(self.start_download)
-        options.addWidget(self.download_button)
-        options.addStretch(1)
-
-        self.body_layout.addWidget(self.options_card, 0, 1)
-        self.body_layout.setColumnStretch(0, 3)
-        self.body_layout.setColumnStretch(1, 2)
-        self.body_layout.setColumnMinimumWidth(1, 330)
-
-        self.playlist_card = self._card()
-        playlist_layout = QVBoxLayout(self.playlist_card)
-        playlist_layout.setContentsMargins(16, 16, 16, 16)
-        playlist_layout.setSpacing(10)
-
-        playlist_header = QHBoxLayout()
-        self.playlist_title = self._section_label("Playlist")
-        playlist_header.addWidget(self.playlist_title)
-        playlist_header.addStretch(1)
-        select_all = QPushButton("Tümünü seç")
-        select_all.setObjectName("Ghost")
-        select_all.clicked.connect(lambda: self._set_playlist_checks(True))
-        clear_all = QPushButton("Seçimi temizle")
-        clear_all.setObjectName("Ghost")
-        clear_all.clicked.connect(lambda: self._set_playlist_checks(False))
-        playlist_header.addWidget(select_all)
-        playlist_header.addWidget(clear_all)
-        playlist_layout.addLayout(playlist_header)
-
-        filters = QHBoxLayout()
-        self.playlist_search = QLineEdit()
-        self.playlist_search.setPlaceholderText("Başlık veya kanal ara")
-        filters.addWidget(self.playlist_search, 1)
-        self.playlist_availability = QComboBox()
-        for label, state in (("Tüm öğeler", ""), ("Erişilebilir", "available"), ("Erişim bilinmiyor", "unknown"),
-                             ("İndirilemez", "blocked")):
-            self.playlist_availability.addItem(label, state)
-        filters.addWidget(self.playlist_availability)
-        self.playlist_range = QLineEdit()
-        self.playlist_range.setPlaceholderText("Sıra 2-8")
-        self.playlist_range.setMaximumWidth(105)
-        filters.addWidget(self.playlist_range)
-        playlist_layout.addLayout(filters)
-        selection = QHBoxLayout()
-        for label, mode in (("Yalnız görünenleri seç", "visible"), ("Erişilebilirleri seç", "available")):
-            button = QPushButton(label)
-            button.setObjectName("Ghost")
-            button.clicked.connect(lambda _checked=False, scope=mode: self._set_playlist_checks(True, scope))
-            selection.addWidget(button)
-        selection.addStretch(1)
-        playlist_layout.addLayout(selection)
-
-        self.playlist_table = QTableWidget(0, 3)
-        self.playlist_table.setHorizontalHeaderLabels(["Seç", "Başlık", "Kanal"])
-        self.playlist_table.horizontalHeader().setStretchLastSection(False)
-        self.playlist_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-        self.playlist_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        self.playlist_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
-        self.playlist_table.verticalHeader().setVisible(False)
-        self.playlist_table.setAlternatingRowColors(True)
-        self.playlist_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.playlist_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.playlist_table.setMaximumHeight(220)
-        self.playlist_search.textChanged.connect(self._filter_playlist)
-        self.playlist_range.textChanged.connect(self._filter_playlist)
-        self.playlist_availability.currentIndexChanged.connect(self._filter_playlist)
-        self.playlist_table.itemChanged.connect(self._update_size_estimate)
-        playlist_layout.addWidget(self.playlist_table)
-        self.playlist_card.hide()
-        outer.addWidget(self.playlist_card)
-
-        progress_card = self._card()
-        progress_layout = QVBoxLayout(progress_card)
-        progress_layout.setContentsMargins(16, 14, 16, 14)
-        progress_layout.setSpacing(8)
-
-        progress_header = QHBoxLayout()
-        progress_header.setSpacing(10)
-        self.status_label = QLabel("Hazır")
-        self.status_label.setObjectName("Section")
-        self.progress_percent = QLabel("0%")
-        self.progress_percent.setObjectName("Muted")
-        self.cancel_button = QPushButton("İptal")
-        self.cancel_button.setObjectName("Danger")
-        self.cancel_button.setEnabled(False)
-        self.cancel_button.setMinimumWidth(92)
-        self.cancel_button.clicked.connect(self.cancel_download)
-        progress_header.addWidget(self.status_label)
-        progress_header.addStretch(1)
-        progress_header.addWidget(self.progress_percent)
-        progress_header.addWidget(self.cancel_button)
-        progress_layout.addLayout(progress_header)
-
-        self.progress_item = QLabel("Henüz aktif indirme yok")
-        self.progress_item.setObjectName("Muted")
-        self.progress_item.setWordWrap(True)
-        progress_layout.addWidget(self.progress_item)
-
-        self.progress = QProgressBar()
-        self.progress.setRange(0, 100)
-        self.progress.setValue(0)
-        self.progress.setTextVisible(False)
-        progress_layout.addWidget(self.progress)
-
-        self.progress_detail = QLabel("")
-        self.progress_detail.setObjectName("Muted")
-        self.progress_detail.setTextFormat(Qt.TextFormat.PlainText)
-        self.progress_detail.setWordWrap(True)
-        progress_layout.addWidget(self.progress_detail)
-        retry_layout = QHBoxLayout()
-        self.retry_failed_button = QPushButton("Başarısız öğeleri yeniden dene")
-        self.retry_failed_button.clicked.connect(lambda: self._retry_download(AttemptKind.FAILED))
-        self.retry_cancelled_button = QPushButton("İptal edilen öğeleri yeniden dene")
-        self.retry_cancelled_button.clicked.connect(lambda: self._retry_download(AttemptKind.CANCELLED))
-        for button in (self.retry_failed_button, self.retry_cancelled_button):
-            button.setObjectName("Ghost")
-            button.hide()
-            retry_layout.addWidget(button)
-        retry_layout.addStretch(1)
-        progress_layout.addLayout(retry_layout)
-        outer.addWidget(progress_card)
+        pages = {"download": download, "engine": self.engine_page, "settings": self.settings_page}
         if self.queue_store is not None:
             self.queue_panel = QueuePanel(self._queue_action)
-            outer.addWidget(self.queue_panel)
             self.history_panel = HistoryPanel(self._history_action)
-            self.history_panel.hide()
-            outer.addWidget(self.history_panel)
-        outer.addStretch(1)
-
+            pages.update(queue=self.queue_panel, history=self.history_panel)
+        self.shell = DesktopShell(pages, self.activity)
+        self.shell.page_changed.connect(self._page_changed)
+        self.settings_page.theme_changed.connect(lambda name: self.shell.set_theme(self, name))
+        self.setCentralWidget(self.shell)
+        self.shell.set_theme(self, "dark")
         self._sync_option_visibility()
-        self._apply_responsive_layout(self.width())
+
+    def _page_changed(self, page: str) -> None:
+        self._history_pending = page == "history"
+        if self._history_pending and not self._can_start_operation():
+            self.history_panel.message.setText("Geçmiş etkin işlem tamamlandığında yenilenecek.")
+        self._refresh_visible_history()
 
     def _apply_initial_window_size(self) -> None:
         screen = QApplication.primaryScreen()
@@ -621,95 +138,82 @@ class MainWindow(QMainWindow):
             self.resize(1180, 790)
             return
         available = screen.availableGeometry()
-        width = min(1180, max(720, int(available.width() * 0.90)))
-        height = min(790, max(560, int(available.height() * 0.88)))
+        title_height = self.style().pixelMetric(QStyle.PixelMetric.PM_TitleBarHeight)
+        usable_width = max(1, available.width() - 16)
+        usable_height = max(1, available.height() - title_height - 8)
+        self.setMinimumSize(min(720, usable_width), min(560, usable_height))
+        width = min(1180, usable_width, max(self.minimumWidth(), int(available.width() * 0.90)))
+        height = min(790, usable_height, max(self.minimumHeight(), int(available.height() * 0.88)))
         self.resize(width, height)
         self.move(
             available.x() + max(0, (available.width() - width) // 2),
             available.y() + max(0, (available.height() - height) // 2),
         )
 
-    def resizeEvent(self, event) -> None:  # noqa: N802
-        super().resizeEvent(event)
-        self._apply_responsive_layout(event.size().width())
-
-    def _apply_responsive_layout(self, width: int) -> None:
-        should_stack = width < 980
-        if should_stack == self._body_is_stacked:
-            return
-        self._body_is_stacked = should_stack
-        if should_stack:
-            self.body_layout.addWidget(self.preview_card, 0, 0, 1, 2)
-            self.body_layout.addWidget(self.options_card, 1, 0, 1, 2)
-            self.body_layout.setColumnStretch(0, 1)
-            self.body_layout.setColumnStretch(1, 0)
-            self.body_layout.setColumnMinimumWidth(1, 0)
-            self.thumbnail.setMinimumSize(300, 169)
-        else:
-            self.body_layout.addWidget(self.preview_card, 0, 0)
-            self.body_layout.addWidget(self.options_card, 0, 1)
-            self.body_layout.setColumnStretch(0, 3)
-            self.body_layout.setColumnStretch(1, 2)
-            self.body_layout.setColumnMinimumWidth(1, 330)
-            self.thumbnail.setMinimumSize(360, 203)
-
-    @staticmethod
-    def _card() -> QFrame:
-        frame = QFrame()
-        frame.setObjectName("Card")
-        return frame
-
-    @staticmethod
-    def _section_label(text: str) -> QLabel:
-        label = QLabel(text)
-        label.setObjectName("Section")
-        return label
-
-    @staticmethod
-    def _field_label(text: str) -> QLabel:
-        label = QLabel(text)
-        label.setObjectName("FieldLabel")
-        return label
-
-    def _add_field(self, layout: QVBoxLayout, label_text: str, widget: QWidget) -> QLabel:
-        label = self._field_label(label_text)
-        layout.addWidget(label)
-        layout.addSpacing(6)
-        layout.addWidget(widget)
-        layout.addSpacing(12)
-        return label
-
-    def _refresh_dependencies(self) -> list[str]:
-        statuses = self.dependencies.check_all()
+    def _apply_component_snapshot(self, snapshot: ComponentSnapshot) -> None:
+        statuses = snapshot.statuses
         self._dependency_statuses = {item.name: item for item in statuses}
+        self._can_rollback = snapshot.rollback
+        self.engine_page.update_components(statuses)
         standalone = self._dependency_statuses.get("Bağımsız yt-dlp")
-        self.standalone_option.setEnabled(bool(standalone and standalone.available))
-        if not self.standalone_option.isEnabled():
-            self.standalone_option.setChecked(False)
+        if not (standalone and standalone.available):
+            self.engine_page.standalone_option.setChecked(False)
         missing = [item.name for item in statuses if item.required and not item.available]
         if missing:
-            self.engine_label.setProperty("state", "warning")
-            self.engine_label.setText("● Eksik: " + ", ".join(missing))
+            self.shell.set_readiness("Eksik: " + ", ".join(missing), "warning")
+        elif statuses:
+            self.shell.set_readiness("Motor hazır", "ready")
         else:
-            self.engine_label.setProperty("state", "ready")
-            self.engine_label.setText("● Motor hazır")
-        self.engine_label.style().unpolish(self.engine_label)
-        self.engine_label.style().polish(self.engine_label)
-        return missing
+            self.shell.set_readiness("Motor durumu bilinmiyor")
+
+    def _refresh_components(self, *, startup=False) -> None:
+        if not self._can_start_operation():
+            return
+        self.shell.set_readiness("Motor kontrol ediliyor…")
+        self.engine_page.message.setText("Bileşen durumu kontrol ediliyor…")
+        self.activity.status_label.setText("Bileşenler denetleniyor")
+        self.activity.progress.setRange(0, 0)
+        self.activity.progress_percent.clear()
+        self.activity.progress_item.clear()
+        self.activity.set_detail()
+        self._start_operation(OperationKind.REPAIR, lambda operation_id, token: ComponentStatusWorker(
+            self.dependencies, operation_id, token, startup=startup,
+        ))
+
+    def _finish_startup(self) -> None:
+        if self._closing:
+            return
+        self._queue_action("recover")
+        QTimer.singleShot(350, self.maybe_offer_dependency_repair)
 
     def _can_start_operation(self) -> bool:
         return self._active_operation is None and not self._closing and not self._close_prompt_open
 
     def _sync_operation_controls(self) -> None:
         idle = self._can_start_operation()
-        self.url_input.setEnabled(idle)
-        self.analyze_button.setEnabled(idle)
-        self.components_button.setEnabled(idle)
-        self.options_card.setEnabled(idle)
-        self.playlist_card.setEnabled(idle)
-        self.download_button.setEnabled(idle and self._analysis_auth_matches())
+        self.download_page.url_input.setEnabled(idle)
+        self.download_page.paste_button.setEnabled(idle)
+        self.download_page.analyze_button.setEnabled(idle)
+        self.download_page.options_card.setEnabled(idle)
+        self.download_page.playlist_card.setEnabled(idle)
+        ready = idle and self._analysis_auth_matches()
+        self.download_page.download_button.setEnabled(ready)
+        self.download_page.enqueue_button.setEnabled(ready and self.queue_panel is not None)
+        standalone = self._dependency_statuses.get("Bağımsız yt-dlp")
+        self.engine_page.set_admission(idle, standalone=bool(standalone and standalone.available),
+                                       repair=ManagedComponentService._supports_repair(),
+                                       rollback=self._can_rollback)
         active = self._active_operation
-        self.cancel_button.setEnabled(bool(active and active.terminal is None
+        shows_progress = bool(active and (active.kind is not OperationKind.DOWNLOAD or
+                              isinstance(active.worker, DownloadWorker) or
+                              isinstance(active.worker, QueueWorker) and active.worker.run_tasks))
+        self.activity.progress.setVisible(shows_progress)
+        self.activity.progress_percent.setVisible(shows_progress)
+        if not shows_progress:
+            self.activity.metrics.clear()
+        self.download_page.footer.setEnabled(idle)
+        self.activity.cancel_button.setVisible(active is not None)
+        self.activity.cancel_button.setEnabled(bool(active and active.terminal is None
                                            and not active.token.cancelled and not self._closing))
         if self.queue_panel is not None:
             self.queue_panel.set_admission(idle, cancel=bool(
@@ -717,10 +221,9 @@ class MainWindow(QMainWindow):
                 and active.terminal is None and not active.token.cancelled and not self._closing
             ), selection=self._analysis_auth_matches())
         if self.history_panel is not None:
-            self.history_button.setEnabled(idle)
             self.history_panel.set_admission(idle)
-        for kind, button in ((AttemptKind.FAILED, self.retry_failed_button),
-                             (AttemptKind.CANCELLED, self.retry_cancelled_button)):
+        for kind, button in ((AttemptKind.FAILED, self.activity.retry_failed_button),
+                             (AttemptKind.CANCELLED, self.activity.retry_cancelled_button)):
             attempt = self._download_batch.plan(kind) if self._download_batch else None
             allowed = attempt is not None and self._retry_auth_matches(attempt)
             button.setVisible(attempt is not None)
@@ -738,7 +241,7 @@ class MainWindow(QMainWindow):
             active.thread = thread
             worker = factory(active.operation_id, active.token)
             active.worker = worker
-            if self.queue_store is not None and not isinstance(worker, (QueueWorker, HistoryWorker)):
+            if self.queue_store is not None and not isinstance(worker, (QueueWorker, HistoryWorker, ComponentStatusWorker)):
                 worker.runner = self.queue_store.runner
             self._sync_operation_controls()
             worker.moveToThread(thread)
@@ -826,14 +329,37 @@ class MainWindow(QMainWindow):
 
     def _present_operation_outcome(self, outcome: OperationOutcome) -> None:
         try:
-            if isinstance(outcome.payload, HistoryOutcome) and self.history_panel is not None:
+            if isinstance(outcome.payload, ComponentStatusOutcome):
+                payload = outcome.payload
+                self.activity.progress.setRange(0, 100)
+                self.activity.progress.reset()
+                if payload.snapshot is not None:
+                    self._apply_component_snapshot(payload.snapshot)
+                    self.activity.status_label.setText("Hazır")
+                else:
+                    self.shell.set_readiness("Motor durumu bilinmiyor", "warning")
+                    self.engine_page.message.setText(payload.message)
+                    self.activity.status_label.setText("Bileşen denetimi tamamlanmadı")
+                    self.activity.set_detail(payload.message)
+                if payload.startup:
+                    QTimer.singleShot(0, self._finish_startup)
+            elif isinstance(outcome.payload, ComponentRepairOutcome):
+                payload = outcome.payload
+                if payload.snapshot is not None:
+                    self._apply_component_snapshot(payload.snapshot)
+                else:
+                    self.shell.set_readiness("Motor durumunu yenileyin", "warning")
+                    self.engine_page.message.setText(payload.status_error or "Durum yenilenemedi.")
+                self._repair_finished(payload.result)
+            elif isinstance(outcome.payload, HistoryOutcome) and self.history_panel is not None:
                 payload = outcome.payload
                 if payload.page is not None:
                     self.history_panel.update_page(payload.page)
                 if payload.message:
                     self.history_panel.message.setText(payload.message)
-                elif payload.target and not QDesktopServices.openUrl(QUrl.fromLocalFile(str(payload.target))):
-                    self.history_panel.message.setText("Dosya veya klasör açılamadı.")
+                elif payload.target:
+                    opened = QDesktopServices.openUrl(QUrl.fromLocalFile(str(payload.target)))
+                    self.history_panel.message.setText("Açma isteği gönderildi." if opened else "Dosya veya klasör açılamadı.")
             elif isinstance(outcome.payload, QueueOutcome) and self.queue_panel is not None:
                 payload = outcome.payload
                 if payload.tasks is not None:
@@ -841,14 +367,18 @@ class MainWindow(QMainWindow):
                 if payload.clear_input:
                     self.queue_panel.input.clear()
                 self.queue_panel.message.setText(payload.message)
+                if payload.message and not payload.ran_tasks and self.shell.current_page != "queue":
+                    self.activity.progress_item.setText(payload.message)
+                if payload.target and not QDesktopServices.openUrl(QUrl.fromLocalFile(str(payload.target))):
+                    self.queue_panel.message.setText("Dosya veya klasör açılamadı.")
                 if payload.ran_tasks:
-                    self.status_label.setText("Kuyruk çalışması sona erdi")
-                    self.progress.setRange(0, 100)
-                    self.progress.setValue(0)
-                    self.progress_percent.clear()
-                    self.progress_item.setText("Öğe sonuçları indirme kuyruğunda gösteriliyor")
-                    self.progress_detail.setText(payload.message)
-                    self._refresh_visible_history()
+                    self.activity.status_label.setText("Kuyruk çalışması sona erdi")
+                    self.activity.progress.setRange(0, 100)
+                    self.activity.progress.setValue(0)
+                    self.activity.progress_percent.clear()
+                    self.activity.progress_item.setText("Öğe sonuçları indirme kuyruğunda gösteriliyor")
+                    self.activity.set_detail(payload.message)
+                    self._refresh_visible_history(changed=True)
             elif outcome.kind is OperationKind.DOWNLOAD:
                 if isinstance(outcome.payload, DownloadAttemptResult):
                     completed = outcome.payload
@@ -857,26 +387,28 @@ class MainWindow(QMainWindow):
                             and batch.revision == completed.attempt.revision + 1):
                         self._download_finished(list(batch.results), missing_committed=completed.missing_committed)
                         if completed.history_warning:
-                            detail = self.progress_detail.text()
-                            self.progress_detail.setText("\n".join(filter(None, (detail, completed.history_warning))))
-                        self._refresh_visible_history()
+                            detail = self.activity.progress_detail.text()
+                            self.activity.set_detail("\n".join(filter(None, (detail, completed.history_warning))))
+                        self._refresh_visible_history(changed=True)
                 elif outcome.error is not None:
                     error = classify_error(outcome.error)
-                    self.status_label.setText("İndirme başarısız")
-                    self.progress.setRange(0, 100)
-                    self.progress.setValue(0)
-                    self.progress_percent.setText("0%")
-                    self.progress_item.setText(error.user_message)
-                    self.progress_detail.setText(error.technical_message)
+                    self.activity.status_label.setText("İndirme başarısız")
+                    self.activity.progress.setRange(0, 100)
+                    self.activity.progress.setValue(0)
+                    self.activity.progress_percent.setText("0%")
+                    self.activity.progress_item.setText(error.user_message)
+                    self.activity.set_detail(error.technical_message)
                 else:
                     self._download_finished(list(outcome.payload or ()))
             elif outcome.state is OperationState.CANCELLED:
                 self._retry_action_after_repair = None
-                self.progress.setRange(0, 100)
-                self.progress_percent.setText("İptal")
-                self.status_label.setText("İşlem iptal edildi")
-                self.progress_item.setText("İşlem durduruldu; kullanıcı dosyaları korundu")
-                self.progress_detail.clear()
+                if outcome.kind is OperationKind.REPAIR:
+                    self.shell.set_readiness("Motor durumunu yenileyin", "warning")
+                self.activity.progress.setRange(0, 100)
+                self.activity.progress_percent.setText("İptal")
+                self.activity.status_label.setText("İşlem iptal edildi")
+                self.activity.progress_item.setText("İşlem durduruldu; kullanıcı dosyaları korundu")
+                self.activity.set_detail()
             elif outcome.kind is OperationKind.ANALYSIS and outcome.state is OperationState.COMPLETED:
                 self._analysis_finished(*outcome.payload)
             elif outcome.kind is OperationKind.REPAIR and outcome.payload is not None:
@@ -888,52 +420,26 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             # Presentation failure cannot retain a finished thread or change committed files.
             error = classify_error(exc)
-            self.status_label.setText("Sonuç gösterilemedi")
-            self.progress_item.setText(error.user_message)
-            self.progress_detail.setText(error.technical_message)
+            self.activity.status_label.setText("Sonuç gösterilemedi")
+            self.activity.progress_item.setText(error.user_message)
+            self.activity.set_detail(error.technical_message)
         finally:
             self._sync_operation_controls()
+            self._refresh_visible_history()
 
     def _missing_runtime_components(self) -> set[str]:
-        self._refresh_dependencies()
         return {
             name for name in ("FFmpeg", "FFprobe", "Deno")
             if name in self._dependency_statuses and not self._dependency_statuses[name].available
         }
 
-    def _manage_components(self) -> None:
+    def _component_action(self, action: str) -> None:
         if not self._can_start_operation():
             return
-        menu = QMenu(self)
-        status = menu.addAction("Sürüm ve bileşen durumu")
-        menu.addSeparator()
-        actions = {
-            menu.addAction("yt-dlp güncellemesini denetle"): {"check-engine"},
-            menu.addAction("yt-dlp kur / güncelle"): {"yt-dlp"},
-            menu.addAction("FFmpeg / FFprobe kur / onar"): {"FFmpeg"},
-            menu.addAction("Deno kur / onar"): {"Deno"},
-            menu.addAction("Önceki nesle dön"): {"rollback"},
-        }
-        choice = menu.exec(self.components_button.mapToGlobal(self.components_button.rect().bottomLeft()))
-        if choice in actions:
-            self._start_dependency_repair(actions[choice])
-        elif choice is status:
-            self._show_component_status()
-
-    def _show_component_status(self) -> None:
-        box = QMessageBox(self)
-        box.setWindowTitle("Motor bileşenleri")
-        box.setTextFormat(Qt.TextFormat.PlainText)
-        box.setText("\n".join(
-            f"{item.name} · {item.version or 'sürüm bilinmiyor'} · {item.source or 'kaynak yok'} · "
-            f"{'hazır' if item.available else 'hazır değil'}" + (f" · {item.hint}" if item.hint else "")
-            for item in self._dependency_statuses.values()
-        ))
-        paths = [f"{item.name} · {item.path}" for item in self._dependency_statuses.values() if item.path]
-        if paths:
-            box.setDetailedText("\n".join(paths))
-        box.addButton(QMessageBox.StandardButton.Close)
-        box.exec()
+        if action == "refresh":
+            self._refresh_components()
+        elif action in self.engine_page.buttons and self.engine_page.buttons[action].isEnabled():
+            self._start_dependency_repair({action})
 
     def maybe_offer_dependency_repair(self) -> None:
         if not self._can_start_operation() or self._startup_repair_prompt_shown or os.name != "nt":
@@ -990,54 +496,55 @@ class MainWindow(QMainWindow):
             return
 
         self._retry_action_after_repair = retry_action
-        self.analyze_button.setEnabled(False)
-        self.download_button.setEnabled(False)
-        self.cancel_button.setEnabled(False)
-        self.engine_label.setProperty("state", "warning")
-        self.engine_label.setText("● Bileşenler kuruluyor…")
-        self.engine_label.style().unpolish(self.engine_label)
-        self.engine_label.style().polish(self.engine_label)
-        self.status_label.setText("Sistem bileşenleri hazırlanıyor")
-        self.progress_item.setText("Güvenli indirme ve doğrulama başlatılıyor…")
-        self.progress_detail.setText("Bu işlem internet hızına göre birkaç dakika sürebilir.")
-        self.progress.setRange(0, 100)
-        self.progress.setValue(0)
-        self.progress_percent.setText("0%")
+        self.download_page.analyze_button.setEnabled(False)
+        self.download_page.download_button.setEnabled(False)
+        self.activity.cancel_button.setEnabled(False)
+        self.shell.set_readiness("Bileşen işlemi sürüyor…", "warning")
+        self.activity.status_label.setText("Sistem bileşenleri hazırlanıyor")
+        self.activity.progress_item.setText("Güvenli indirme ve doğrulama başlatılıyor…")
+        self.activity.set_detail("Bu işlem internet hızına göre birkaç dakika sürebilir.")
+        self.activity.progress.setRange(0, 100)
+        self.activity.progress.setValue(0)
+        self.activity.progress_percent.setText("0%")
 
         self._start_operation(
             OperationKind.REPAIR,
             lambda operation_id, token: DependencyRepairWorker(
-                self.repair_service, set(components), operation_id, token),
+                self.repair_service, set(components), operation_id, token, refresh=self._inspect_components_after_repair,
+            ),
         )
 
+    def _inspect_components_after_repair(self) -> ComponentSnapshot:
+        self.backend.refresh_runtime_dependencies()
+        return ComponentSnapshot.read(self.dependencies)
+
     def _repair_progress(self, progress) -> None:
-        self.status_label.setText(f"{progress.component} hazırlanıyor")
-        self.progress_item.setText(progress.message)
-        self.progress.setValue(int(progress.percent))
-        self.progress_percent.setText(f"{int(progress.percent)}%")
+        self.activity.status_label.setText(f"{progress.component} hazırlanıyor")
+        self.activity.progress_item.setText(progress.message)
+        self.activity.progress.setValue(int(progress.percent))
+        self.activity.progress_percent.setText(f"{int(progress.percent)}%")
 
     def _repair_finished(self, result) -> None:
-        self.backend.refresh_runtime_dependencies()
-        missing = self._refresh_dependencies()
-        self.analyze_button.setEnabled(True)
-        self.download_button.setEnabled(bool(self.analysis))
-        self.cancel_button.setEnabled(False)
+        missing = any(item.required and not item.available for item in self._dependency_statuses.values())
+        self.download_page.analyze_button.setEnabled(True)
+        self.download_page.download_button.setEnabled(bool(self.analysis))
+        self.activity.cancel_button.setEnabled(False)
 
         if result.success:
             if not result.installed and result.details:
-                self.status_label.setText("Bileşen işlemi tamamlandı")
-                self.progress_item.setText(redact_technical_detail(result.details))
-                self.progress_detail.clear()
-                self.progress.setValue(100)
-                self.progress_percent.setText("100%")
+                self.activity.status_label.setText("Bileşen işlemi tamamlandı")
+                self.activity.progress_item.setText(redact_technical_detail(result.details))
+                self.activity.set_detail()
+                self.activity.progress.setValue(100)
+                self.activity.progress_percent.setText("100%")
                 return
-            self.status_label.setText("Sistem bileşenleri hazır")
-            self.progress_item.setText("Kurulum ve doğrulama tamamlandı")
-            self.progress.setValue(100)
-            self.progress_percent.setText("100%")
+            self.activity.status_label.setText("Sistem bileşenleri hazır")
+            self.activity.progress_item.setText("Kurulum ve doğrulama tamamlandı")
+            self.activity.progress.setValue(100)
+            self.activity.progress_percent.setText("100%")
             installed = ", ".join(result.installed) or "Bileşenler"
             detail = redact_technical_detail(result.details) if result.details else ""
-            self.progress_detail.setText(f"Hazır: {installed}" + (f" · {detail[:240]}" if detail else ""))
+            self.activity.set_detail(f"Hazır: {installed}" + (f" · {detail[:240]}" if detail else ""))
             retry = self._retry_action_after_repair
             self._retry_action_after_repair = None
             if retry is not None:
@@ -1047,9 +554,9 @@ class MainWindow(QMainWindow):
             return
 
         self._retry_action_after_repair = None
-        self.status_label.setText("Bileşen kurulumu tamamlanamadı")
-        self.progress_item.setText("Bazı bileşenler kurulamadı")
-        self.progress_detail.setText(", ".join(result.failed))
+        self.activity.status_label.setText("Bileşen kurulumu tamamlanamadı")
+        self.activity.progress_item.setText("Bazı bileşenler kurulamadı")
+        self.activity.set_detail(", ".join(result.failed))
         box = QMessageBox(self)
         box.setIcon(QMessageBox.Icon.Warning)
         box.setWindowTitle("Kurulum tamamlanamadı")
@@ -1061,11 +568,11 @@ class MainWindow(QMainWindow):
 
     def _repair_failed(self, exc) -> None:
         self._retry_action_after_repair = None
-        self.analyze_button.setEnabled(True)
-        self.download_button.setEnabled(bool(self.analysis))
-        self.cancel_button.setEnabled(False)
-        self._refresh_dependencies()
-        self.status_label.setText("Bileşen kurulumu başarısız")
+        self.download_page.analyze_button.setEnabled(True)
+        self.download_page.download_button.setEnabled(bool(self.analysis))
+        self.activity.cancel_button.setEnabled(False)
+        self.shell.set_readiness("Motor durumunu yenileyin", "warning")
+        self.activity.status_label.setText("Bileşen kurulumu başarısız")
         box = QMessageBox(self)
         box.setIcon(QMessageBox.Icon.Critical)
         box.setWindowTitle("Kurulum hatası")
@@ -1074,84 +581,85 @@ class MainWindow(QMainWindow):
         box.exec()
 
     def _sync_option_visibility(self) -> None:
-        is_audio = self.media_type.currentData() == MediaType.AUDIO
-        self.quality_combo.setEnabled(bool(self.analysis) and not is_audio)
-        self.quality_label.setVisible(not is_audio)
-        self.quality_combo.setVisible(not is_audio)
-        self.profile_label.setVisible(not is_audio)
-        self.profile_combo.setVisible(not is_audio)
-        self.audio_label.setVisible(is_audio)
-        self.audio_combo.setVisible(is_audio)
-        quality = self.quality_combo.currentData()
-        self.quality_fallback.setVisible(
+        page = self.download_page
+        media_type = MediaType(page.media_type.currentData())
+        is_audio = media_type is MediaType.AUDIO
+        page.quality_combo.setEnabled(bool(self.analysis) and not is_audio)
+        page.quality_label.setVisible(not is_audio)
+        page.quality_combo.setVisible(not is_audio)
+        page.profile_label.setVisible(not is_audio)
+        page.profile_combo.setVisible(not is_audio)
+        page.audio_label.setVisible(is_audio)
+        page.audio_combo.setVisible(is_audio)
+        quality = page.quality_combo.currentData()
+        page.quality_fallback.setVisible(
             not is_audio and isinstance(quality, QualityOption) and quality.intent is QualityIntent.EXACT
         )
-        if hasattr(self, "advanced_options"):
-            self.advanced_options.set_context(MediaType(self.media_type.currentData()), AudioFormat(self.audio_combo.currentData()))
-            self._update_size_estimate()
+        page.advanced_options.set_context(media_type, AudioFormat(page.audio_combo.currentData()))
+        self._update_size_estimate()
 
     def _update_size_estimate(self) -> None:
-        panel = self.advanced_options
+        estimate_label = self.download_page.estimate
         unknown = "Seçilen akış boyutu bilinmiyor."
         if not self.analysis:
-            panel.estimate.setText(unknown)
+            estimate_label.setText(unknown)
             return
         request = self._request_for_url(self.analysis.source_url, self._analysis_config)
         entries = self.analysis.entries
         if self.analysis.is_playlist:
-            entries = [entry for row, entry in enumerate(entries) if self.playlist_table.item(row, 0)
-                       and self.playlist_table.item(row, 0).checkState() == Qt.CheckState.Checked]
+            entries = [entry for row, entry in enumerate(entries) if self.download_page.playlist_table.item(row, 0)
+                       and self.download_page.playlist_table.item(row, 0).checkState() == Qt.CheckState.Checked]
         estimates = []
         for entry in entries:
             estimate = estimate_transfer(request, entry.format_hints, entry.duration)
             if estimate is None:
-                panel.estimate.setText(unknown)
+                estimate_label.setText(unknown)
                 return
             estimates.append(estimate)
         if not estimates:
-            panel.estimate.setText(unknown)
+            estimate_label.setText(unknown)
             return
         amount = byte_label(sum(item.size for item in estimates))
         qualifier = "Kaynak boyutu" if all(item.exact for item in estimates) else "Tahmini kaynak boyutu"
         headroom = max(item.headroom for item in estimates)
-        panel.estimate.setText(f"{qualifier} · {amount}" + (f" · Ek işlem alanı ≈ {byte_label(headroom)}" if headroom else ""))
+        estimate_label.setText(f"{qualifier} · {amount}" + (f" · Ek işlem alanı ≈ {byte_label(headroom)}" if headroom else ""))
 
     def _quality_changed(self) -> None:
-        self.quality_fallback.setChecked(False)
+        self.download_page.quality_fallback.setChecked(False)
         self._sync_option_visibility()
 
     def _filter_playlist(self) -> None:
         if not self.analysis or not self.analysis.is_playlist:
             return
-        needle = self.playlist_search.text().strip().casefold()
-        mode = self.playlist_availability.currentData()
-        positions = self.playlist_range.text().strip()
+        needle = self.download_page.playlist_search.text().strip().casefold()
+        mode = self.download_page.playlist_availability.currentData()
+        positions = self.download_page.playlist_range.text().strip()
         bounds = positions.split("-", 1)
         try:
             start, end = int(bounds[0]), int(bounds[-1])
             valid = start > 0 and end >= start
         except ValueError:
             start, end, valid = 0, 0, False
-        self.playlist_range.setToolTip("Örnek: 2-8" if valid or not self.playlist_range.text().strip() else "Geçerli aralık girin, örneğin 2-8.")
+        self.download_page.playlist_range.setToolTip("Örnek: 2-8" if valid or not self.download_page.playlist_range.text().strip() else "Geçerli aralık girin, örneğin 2-8.")
         for row, entry in enumerate(self.analysis.entries):
-            if row >= self.playlist_table.rowCount():
+            if row >= self.download_page.playlist_table.rowCount():
                 break
             available = {"available": entry.availability is EntryAvailability.AVAILABLE,
                          "unknown": entry.availability is EntryAvailability.UNKNOWN,
                          "blocked": not entry.can_attempt}.get(mode, True)
             matches = needle in f"{entry.title} {entry.uploader}".casefold()
             in_range = not positions or (valid and start <= entry.position <= end)
-            self.playlist_table.setRowHidden(row, not (available and matches and in_range))
+            self.download_page.playlist_table.setRowHidden(row, not (available and matches and in_range))
 
     def _set_playlist_checks(self, checked: bool, scope: str = "all") -> None:
-        blocked = self.playlist_table.blockSignals(True)
-        for row in range(self.playlist_table.rowCount()):
-            item = self.playlist_table.item(row, 0)
+        blocked = self.download_page.playlist_table.blockSignals(True)
+        for row in range(self.download_page.playlist_table.rowCount()):
+            item = self.download_page.playlist_table.item(row, 0)
             if item:
-                selected = checked and (scope == "all" or (scope == "visible" and not self.playlist_table.isRowHidden(row))
+                selected = checked and (scope == "all" or (scope == "visible" and not self.download_page.playlist_table.isRowHidden(row))
                                         or (scope == "available" and self.analysis.entries[row].availability is EntryAvailability.AVAILABLE))
                 item.setCheckState(Qt.CheckState.Checked if selected else Qt.CheckState.Unchecked)
-        self.playlist_table.blockSignals(blocked)
+        self.download_page.playlist_table.blockSignals(blocked)
         self._update_size_estimate()
 
     def choose_folder(self) -> None:
@@ -1160,51 +668,51 @@ class MainWindow(QMainWindow):
         selected = QFileDialog.getExistingDirectory(self, "Kayıt klasörü", str(self.save_path))
         if selected:
             self.save_path = Path(selected)
-            self.path_display.setText(str(self.save_path))
-            self.path_display.setToolTip(str(self.save_path))
+            self.download_page.path_display.setText(str(self.save_path))
+            self.download_page.path_display.setToolTip(str(self.save_path))
 
     def _analysis_auth_matches(self) -> bool:
-        return (self.analysis is not None and self.cookies_combo.currentData() == self._analysis_config.browser_cookies
-                and self.standalone_option.isChecked() == self._analysis_config.prefer_standalone)
+        return (self.analysis is not None and self.download_page.cookies_combo.currentData() == self._analysis_config.browser_cookies
+                and self.engine_page.standalone_option.isChecked() == self._analysis_config.prefer_standalone)
 
     def _authentication_changed(self) -> None:
         self._sync_operation_controls()
         if self.analysis is not None and self._can_start_operation():
             if not self._analysis_auth_matches():
-                self.status_label.setText("Motor veya oturum seçimi değişti")
-                self.progress_detail.setText("İndirmeden önce bağlantıyı yeni ayarlarla analiz edin.")
-            elif self.status_label.text() == "Motor veya oturum seçimi değişti":
-                self.status_label.setText("İndirmeye hazır")
-                self.progress_detail.clear()
+                self.activity.status_label.setText("Motor veya oturum seçimi değişti")
+                self.activity.set_detail("İndirmeden önce bağlantıyı yeni ayarlarla analiz edin.")
+            elif self.activity.status_label.text() == "Motor veya oturum seçimi değişti":
+                self.activity.status_label.setText("İndirmeye hazır")
+                self.activity.set_detail()
 
     def analyze_url(self) -> None:
         if not self._can_start_operation():
             return
-        url = self.url_input.text().strip()
+        url = self.download_page.url_input.text().strip()
         if not url:
             QMessageBox.warning(self, "Bağlantı gerekli", "Önce bir YouTube bağlantısı gir.")
             return
 
         try:
             url = normalize_youtube_url(url).url
-            config = EngineConfig(browser_cookies=self.cookies_combo.currentData(),
-                                  prefer_standalone=self.standalone_option.isChecked())
+            config = EngineConfig(browser_cookies=self.download_page.cookies_combo.currentData(),
+                                  prefer_standalone=self.engine_page.standalone_option.isChecked())
         except ValueError as exc:
             QMessageBox.warning(self, "Geçersiz bağlantı", redact_technical_detail(exc))
             return
 
         self.analysis = None
         self._analysis_config = config
-        self.advanced_options.set_tracks(())
-        self.advanced_options.set_thumbnail_available(True)
+        self.download_page.advanced_options.set_tracks(())
+        self.download_page.advanced_options.set_thumbnail_available(True)
         self._download_batch = None
-        self.analyze_button.setEnabled(False)
-        self.download_button.setEnabled(False)
-        self.status_label.setText("Video analiz ediliyor…")
-        self.progress_item.setText("Formatlar ve video bilgileri kontrol ediliyor")
-        self.progress_detail.clear()
-        self.progress_percent.setText("…")
-        self.progress.setRange(0, 0)
+        self.download_page.analyze_button.setEnabled(False)
+        self.download_page.download_button.setEnabled(False)
+        self.activity.status_label.setText("Video analiz ediliyor…")
+        self.activity.progress_item.setText("Formatlar ve video bilgileri kontrol ediliyor")
+        self.activity.set_detail()
+        self.activity.progress_percent.setText("…")
+        self.activity.progress.setRange(0, 0)
 
         self._start_operation(
             OperationKind.ANALYSIS,
@@ -1213,16 +721,16 @@ class MainWindow(QMainWindow):
 
     def _analysis_finished(self, result, thumbnail_bytes) -> None:
         self.analysis = result
-        self.analyze_button.setEnabled(True)
-        self.download_button.setEnabled(self._analysis_auth_matches())
-        self.progress.setRange(0, 100)
-        self.progress.setValue(0)
-        self.progress_percent.setText("0%")
-        self.status_label.setText("İndirmeye hazır")
-        self.progress_item.setText(result.title)
-        self.progress_detail.clear()
+        self.download_page.analyze_button.setEnabled(True)
+        self.download_page.download_button.setEnabled(self._analysis_auth_matches())
+        self.activity.progress.setRange(0, 100)
+        self.activity.progress.setValue(0)
+        self.activity.progress_percent.setText("0%")
+        self.activity.status_label.setText("İndirmeye hazır")
+        self.activity.progress_item.setText(result.title)
+        self.activity.set_detail()
 
-        self.media_title.setText(result.title)
+        self.download_page.media_title.setText(result.title)
         meta = []
         if result.uploader:
             meta.append(result.uploader)
@@ -1236,35 +744,35 @@ class MainWindow(QMainWindow):
             meta.append(f"{hours:d}:{minutes:02d}:{seconds:02d}" if hours else f"{minutes:d}:{seconds:02d}")
         if result.warnings:
             meta.append(result.warnings[0])
-        self.media_meta.setText("  ·  ".join(meta))
-        self.thumbnail.set_image_bytes(thumbnail_bytes)
+        self.download_page.media_meta.setText("  ·  ".join(meta))
+        self.download_page.thumbnail.set_image_bytes(thumbnail_bytes)
         tracks = {track for entry in result.entries for track in entry.subtitles}
-        self.advanced_options.set_tracks(tuple(sorted(tracks, key=lambda track: (track.source.value != "manual", track.language))))
-        self.advanced_options.set_thumbnail_available(result.is_playlist or bool(result.thumbnail) or not result.entries)
+        self.download_page.advanced_options.set_tracks(tuple(sorted(tracks, key=lambda track: (track.source.value != "manual", track.language))))
+        self.download_page.advanced_options.set_thumbnail_available(result.is_playlist or bool(result.thumbnail) or not result.entries)
 
-        self.quality_combo.clear()
+        self.download_page.quality_combo.clear()
         best = QualityOption(None, intent=QualityIntent.BEST)
-        self.quality_combo.addItem(best.label, best)
+        self.download_page.quality_combo.addItem(best.label, best)
         heights = sorted({option.height for option in result.qualities if option.height is not None}, reverse=True)
         for height in heights:
             maximum = QualityOption(height, intent=QualityIntent.MAXIMUM)
-            self.quality_combo.addItem(maximum.label, maximum)
+            self.download_page.quality_combo.addItem(maximum.label, maximum)
         for option in result.qualities:
             if option.intent is QualityIntent.EXACT and option.height is not None:
-                self.quality_combo.addItem(option.label, option)
+                self.download_page.quality_combo.addItem(option.label, option)
         self._sync_option_visibility()
 
         if result.is_playlist:
-            self.playlist_card.show()
+            self.download_page.playlist_card.show()
             blocked = sum(not entry.can_attempt for entry in result.entries)
-            self.playlist_title.setText(f"Playlist · {len(result.entries)} öğe · {blocked} indirme dışı")
-            blocked_signals = self.playlist_table.blockSignals(True)
-            self.playlist_table.setRowCount(len(result.entries))
+            self.download_page.playlist_title.setText(f"Playlist · {len(result.entries)} öğe · {blocked} indirme dışı")
+            blocked_signals = self.download_page.playlist_table.blockSignals(True)
+            self.download_page.playlist_table.setRowCount(len(result.entries))
             for row, entry in enumerate(result.entries):
                 check_item = QTableWidgetItem(str(entry.position))
                 check_item.setFlags(check_item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
                 check_item.setCheckState(Qt.CheckState.Checked if entry.can_attempt else Qt.CheckState.Unchecked)
-                self.playlist_table.setItem(row, 0, check_item)
+                self.download_page.playlist_table.setItem(row, 0, check_item)
                 availability = {
                     EntryAvailability.PRIVATE: "Özel video",
                     EntryAvailability.DELETED: "Silinmiş video",
@@ -1278,23 +786,23 @@ class MainWindow(QMainWindow):
                     CapabilityEvidence.OBSERVED: "Format bilgisi örnekten gözlemlendi",
                     CapabilityEvidence.UNKNOWN: "Bu öğenin kesin formatları indirme sırasında belirlenir",
                 }[entry.capability_status])
-                self.playlist_table.setItem(row, 1, title)
-                self.playlist_table.setItem(row, 2, QTableWidgetItem(entry.uploader or "—"))
-            self.playlist_table.blockSignals(blocked_signals)
+                self.download_page.playlist_table.setItem(row, 1, title)
+                self.download_page.playlist_table.setItem(row, 2, QTableWidgetItem(entry.uploader or "—"))
+            self.download_page.playlist_table.blockSignals(blocked_signals)
             self._filter_playlist()
         else:
-            self.playlist_card.hide()
+            self.download_page.playlist_card.hide()
         self._update_size_estimate()
 
     def _analysis_failed(self, exc) -> None:
-        self.analyze_button.setEnabled(True)
-        self.progress.setRange(0, 100)
-        self.progress.setValue(0)
-        self.progress_percent.setText("0%")
+        self.download_page.analyze_button.setEnabled(True)
+        self.activity.progress.setRange(0, 100)
+        self.activity.progress.setValue(0)
+        self.activity.progress_percent.setText("0%")
         classified = classify_error(exc)
-        self.status_label.setText("Analiz başarısız")
-        self.progress_item.setText(classified.user_message)
-        self.progress_detail.clear()
+        self.activity.status_label.setText("Analiz başarısız")
+        self.activity.progress_item.setText(classified.user_message)
+        self.activity.set_detail()
 
         if classified.code is ErrorCode.JS_RUNTIME and os.name == "nt":
             self._ask_dependency_repair(
@@ -1337,15 +845,15 @@ class MainWindow(QMainWindow):
         self._launch_download_attempt(self._download_batch.plan(AttemptKind.INITIAL), title=self.analysis.title)
 
     def _request_for_url(self, url: str, config: EngineConfig) -> DownloadRequest:
-        media_type = MediaType(self.media_type.currentData())
-        quality = None if media_type is MediaType.AUDIO else self.quality_combo.currentData()
+        media_type = MediaType(self.download_page.media_type.currentData())
+        quality = None if media_type is MediaType.AUDIO else self.download_page.quality_combo.currentData()
         return DownloadRequest(
-            url, self.save_path, media_type, video_profile=VideoProfile(self.profile_combo.currentData()),
-            audio_format=AudioFormat(self.audio_combo.currentData()), browser_cookies=config.browser_cookies, quality=quality,
+            url, self.save_path, media_type, video_profile=VideoProfile(self.download_page.profile_combo.currentData()),
+            audio_format=AudioFormat(self.download_page.audio_combo.currentData()), browser_cookies=config.browser_cookies, quality=quality,
             allow_quality_fallback=bool(quality and quality.intent is QualityIntent.EXACT
-                                        and self.quality_fallback.isChecked()),
+                                        and self.download_page.quality_fallback.isChecked()),
             prefer_standalone=config.prefer_standalone,
-            options=self.advanced_options.selection(),
+            options=self.download_page.advanced_options.selection(),
         )
 
     def _selected_entries(self) -> tuple[QueueEntry, ...]:
@@ -1353,8 +861,8 @@ class MainWindow(QMainWindow):
             return (QueueEntry(1, self.analysis.source_url, self.analysis.title),)
         return tuple(QueueEntry(entry.position, entry.url, entry.title, not entry.can_attempt)
                      for row, entry in enumerate(self.analysis.entries)
-                     if self.playlist_table.item(row, 0)
-                     and self.playlist_table.item(row, 0).checkState() == Qt.CheckState.Checked)
+                     if self.download_page.playlist_table.item(row, 0)
+                     and self.download_page.playlist_table.item(row, 0).checkState() == Qt.CheckState.Checked)
 
     def _queue_action(self, action: str, task_id: str | None = None) -> None:
         store, panel = self.queue_store, self.queue_panel
@@ -1366,17 +874,17 @@ class MainWindow(QMainWindow):
             return
         if not self._can_start_operation():
             return
-        browser = self.cookies_combo.currentData()
+        browser = self.download_page.cookies_combo.currentData()
         run_tasks = action in {"start", "start_all"}
         if action == "add":
-            config = EngineConfig(browser, self.standalone_option.isChecked())
+            config = EngineConfig(browser, self.engine_page.standalone_option.isChecked())
             additions = tuple(QueueAddition(self._request_for_url(url, config))
                               for url in panel.input.toPlainText().splitlines() if url.strip())
             command = lambda _token, _report: store.add(additions)
         elif action == "selection" and self._analysis_auth_matches():
             entries = self._selected_entries()
             if not entries:
-                panel.message.setText("Oynatma listesinden en az bir öğe seçin.")
+                self.activity.progress_item.setText("Oynatma listesinden en az bir öğe seçin.")
                 return
             request = self._request_for_url(self.analysis.source_url, self._analysis_config)
             addition = QueueAddition(request, self.analysis.title, entries if self.analysis.is_playlist else ())
@@ -1384,10 +892,26 @@ class MainWindow(QMainWindow):
         elif run_tasks and (task_id is not None or action == "start_all"):
             manager = QueueManager(store, self.analyzer, self.backend)
             command = lambda token, report: manager.run(task_id if action == "start" else None, browser, token, report)
+            self.activity.status_label.setText("Kuyruk başlatılıyor…")
+            self.activity.progress.setRange(0, 0)
+            self.activity.progress_percent.clear()
+            self.activity.progress_item.clear()
+            self.activity.set_detail()
         elif action == "recover":
             command = lambda token, _report: store.recover(token)
         elif action == "clear":
             command = lambda _token, _report: store.remove()
+        elif action in {"open", "folder"}:
+            output = panel.selected_output()
+            if output is None:
+                return
+            path = output.parent if action == "folder" else output
+
+            def command(token, _report):
+                token.check()
+                if not path.exists():
+                    raise FileNotFoundError("Dosya veya klasör bulunamadı. Çıktı taşınmış olabilir.")
+                return path
         elif task_id is not None and action in {"up", "down", "retry", "cancel", "remove"}:
             handlers = {"up": lambda: store.move(task_id, -1), "down": lambda: store.move(task_id, 1),
                         "retry": lambda: store.retry(task_id), "cancel": lambda: store.cancel_pending(task_id),
@@ -1398,26 +922,27 @@ class MainWindow(QMainWindow):
         panel.message.clear()
         self._start_operation(OperationKind.DOWNLOAD, lambda operation_id, token: QueueWorker(
             store, command, operation_id, token, clear_input=action == "add", run_tasks=run_tasks,
+            success_message="Seçim indirme kuyruğuna eklendi." if action == "selection" else "",
         ))
 
-    def _toggle_history(self) -> None:
-        panel = self.history_panel
-        if panel is None or not self._can_start_operation():
+    def _refresh_visible_history(self, *, changed=False) -> None:
+        if self.shell.current_page != "history":
             return
-        panel.setVisible(not panel.isVisible())
-        if panel.isVisible():
-            self._history_action("refresh")
-            QTimer.singleShot(0, lambda: self.main_scroll.ensureWidgetVisible(panel))
+        self._history_pending |= changed
+        if self._history_pending and self._can_start_operation():
+            QTimer.singleShot(0, self._load_visible_history)
 
-    def _refresh_visible_history(self) -> None:
-        if self.history_panel is not None and self.history_panel.isVisible():
-            QTimer.singleShot(0, lambda: self._history_action("refresh"))
+    def _load_visible_history(self) -> None:
+        if self._history_pending and self.shell.current_page == "history" and self._can_start_operation():
+            self._history_pending = False
+            self._history_action("refresh")
 
     def _history_action(self, action: str, record_id: int | None = None, offset: int = 0) -> None:
         panel, service = self.history_panel, self.history
         if panel is None or service is None or not self._can_start_operation():
             return
         query, status, media = panel.search.text(), panel.status.currentData(), panel.media.currentData()
+        panel.message.setText("Geçmiş yükleniyor…" if action not in {"open", "folder"} else "Dosya denetleniyor…")
 
         def command(token):
             if action in {"open", "folder"} and record_id is not None:
@@ -1431,7 +956,7 @@ class MainWindow(QMainWindow):
         self._start_operation(OperationKind.DOWNLOAD, lambda operation_id, token: HistoryWorker(command, operation_id, token))
 
     def _retry_auth_matches(self, attempt: DownloadAttempt) -> bool:
-        browser = self.cookies_combo.currentData()
+        browser = self.download_page.cookies_combo.currentData()
         return all(item.request.browser_cookies == browser for item in attempt.items)
 
     def _retry_download(self, kind: AttemptKind) -> None:
@@ -1444,7 +969,7 @@ class MainWindow(QMainWindow):
                 or not self._can_start_operation()):
             return
         if not self._retry_auth_matches(attempt):
-            self.progress_detail.setText("Yeniden denemek için özgün oturum seçimini geri yükleyin.")
+            self.activity.set_detail("Yeniden denemek için özgün oturum seçimini geri yükleyin.")
             return
 
         try:
@@ -1463,18 +988,18 @@ class MainWindow(QMainWindow):
             return
 
         requests = [item.request for item in attempt.items]
-        self.download_button.setEnabled(False)
-        self.analyze_button.setEnabled(False)
-        self.cancel_button.setEnabled(True)
-        self.progress.setRange(0, 100)
-        self.progress.setValue(0)
-        self.progress_percent.setText("0%")
-        self.status_label.setText("İndirme başlatılıyor…" if attempt.kind is AttemptKind.INITIAL else "Yeniden deneniyor…")
+        self.download_page.download_button.setEnabled(False)
+        self.download_page.analyze_button.setEnabled(False)
+        self.activity.cancel_button.setEnabled(True)
+        self.activity.progress.setRange(0, 100)
+        self.activity.progress.setValue(0)
+        self.activity.progress_percent.setText("0%")
+        self.activity.status_label.setText("İndirme başlatılıyor…" if attempt.kind is AttemptKind.INITIAL else "Yeniden deneniyor…")
         if len(requests) > 1:
-            self.progress_item.setText(f"{len(requests)} video indirme sırasına alındı")
+            self.activity.progress_item.setText(f"{len(requests)} video indirme sırasına alındı")
         else:
-            self.progress_item.setText(title or f"{attempt.items[0].position}. öğe")
-        self.progress_detail.clear()
+            self.activity.progress_item.setText(title or f"{attempt.items[0].position}. öğe")
+        self.activity.set_detail()
 
         source_url = self.analysis.source_url if self.analysis else ""
         playlist_title = self.analysis.title if self.analysis and self.analysis.is_playlist else ""
@@ -1486,24 +1011,24 @@ class MainWindow(QMainWindow):
         )
 
     def _download_progress(self, progress) -> None:
-        self.status_label.setText(progress.status)
+        self.activity.status_label.setText(progress.status)
         percent = progress.percent
         if percent is None or not isfinite(percent):
-            self.progress.setRange(0, 0)
-            self.progress_percent.setText("…")
+            self.activity.progress.setRange(0, 0)
+            self.activity.progress_percent.setText("…")
         else:
             percent = max(0, min(int(percent), 100))
-            self.progress.setRange(0, 100)
-            self.progress.setValue(percent)
+            self.activity.progress.setRange(0, 100)
+            self.activity.progress.setValue(percent)
             if progress.stage is ProgressStage.DOWNLOADING:
                 estimate = "~" if progress.total_is_estimate else ""
-                self.progress_percent.setText(f"Aktarım {estimate}%{percent}")
+                self.activity.progress_percent.setText(f"Aktarım {estimate}%{percent}")
             elif progress.stage is ProgressStage.CONVERTING:
-                self.progress_percent.setText(f"İşleme %{percent}")
+                self.activity.progress_percent.setText(f"İşleme %{percent}")
             elif progress.stage is ProgressStage.COMPLETED:
-                self.progress_percent.setText("Öğe kaydedildi")
+                self.activity.progress_percent.setText("Öğe kaydedildi")
             else:
-                self.progress_percent.setText(f"{percent}%")
+                self.activity.progress_percent.setText(f"{percent}%")
 
         parts = []
         if progress.item_index and progress.item_count and progress.item_count > 1:
@@ -1521,7 +1046,8 @@ class MainWindow(QMainWindow):
             parts.append(progress.speed)
         if progress.eta:
             parts.append(f"{progress.eta} kaldı")
-        self.progress_detail.setText("  ·  ".join(parts))
+        self.activity.metrics.setText(" · ".join(filter(None, (progress.speed, f"{progress.eta} kaldı" if progress.eta else ""))))
+        self.activity.set_detail("  ·  ".join(parts))
 
     @staticmethod
     def _quality_result_lines(successes) -> str:
@@ -1559,10 +1085,10 @@ class MainWindow(QMainWindow):
         return redact_technical_detail("\n".join(lines))
 
     def _download_finished(self, results, *, missing_committed: tuple[Path, ...] = ()) -> None:
-        self.download_button.setEnabled(True)
-        self.analyze_button.setEnabled(True)
-        self.cancel_button.setEnabled(False)
-        self.progress.setRange(0, 100)
+        self.download_page.download_button.setEnabled(True)
+        self.download_page.analyze_button.setEnabled(True)
+        self.activity.cancel_button.setEnabled(False)
+        self.activity.progress.setRange(0, 100)
 
         summary = summarize_results(results)
         successes = list(summary.successes)
@@ -1575,36 +1101,36 @@ class MainWindow(QMainWindow):
             quality_details = "\n".join(filter(None, (warning, quality_details)))
 
         if not results:
-            self.status_label.setText("İndirme başlatılamadı")
-            self.progress.setValue(0)
-            self.progress_percent.setText("0%")
-            self.progress_item.setText("İndirilecek görev bulunamadı")
-            self.progress_detail.clear()
+            self.activity.status_label.setText("İndirme başlatılamadı")
+            self.activity.progress.setValue(0)
+            self.activity.progress_percent.setText("0%")
+            self.activity.progress_item.setText("İndirilecek görev bulunamadı")
+            self.activity.set_detail()
             return
 
         if summary.state is BatchState.CANCELLED:
-            self.status_label.setText("İndirme iptal edildi")
-            self.progress_percent.setText("İptal")
+            self.activity.status_label.setText("İndirme iptal edildi")
+            self.activity.progress_percent.setText("İptal")
             if successes:
-                self.progress_item.setText(f"İptal edilmeden önce {len(successes)} dosya tamamlandı")
-                self.progress_detail.setText(str(self.save_path))
+                self.activity.progress_item.setText(f"İptal edilmeden önce {len(successes)} dosya tamamlandı")
+                self.activity.set_detail(str(self.save_path))
             else:
-                self.progress_item.setText("İşlem kullanıcı tarafından durduruldu")
-                self.progress_detail.setText("Tamamlanmamış indirme daha sonra yeniden başlatılabilir.")
+                self.activity.progress_item.setText("İşlem kullanıcı tarafından durduruldu")
+                self.activity.set_detail("Tamamlanmamış indirme daha sonra yeniden başlatılabilir.")
             return
 
         if summary.state is BatchState.COMPLETED:
-            self.status_label.setText(f"Tamamlandı · {len(successes)} dosya")
-            self.progress.setValue(100)
-            self.progress_percent.setText("100%")
+            self.activity.status_label.setText(f"Tamamlandı · {len(successes)} dosya")
+            self.activity.progress.setValue(100)
+            self.activity.progress_percent.setText("100%")
             if len(successes) == 1 and successes[0].output_path:
-                self.progress_item.setText(successes[0].output_path.name)
-                self.progress_item.setToolTip(str(successes[0].output_path))
-                self.progress_detail.setText(quality_details or str(successes[0].output_path.parent))
+                self.activity.progress_item.setText(successes[0].output_path.name)
+                self.activity.progress_item.setToolTip(str(successes[0].output_path))
+                self.activity.set_detail(quality_details or str(successes[0].output_path.parent))
                 message = f"Dosya kaydedildi:\n{successes[0].output_path}"
             else:
-                self.progress_item.setText(f"{len(successes)} video başarıyla indirildi")
-                self.progress_detail.setText(quality_details or str(self.save_path))
+                self.activity.progress_item.setText(f"{len(successes)} video başarıyla indirildi")
+                self.activity.set_detail(quality_details or str(self.save_path))
                 message = f"{len(successes)} video başarıyla indirildi."
             if quality_details:
                 message += f"\n\n{quality_details}"
@@ -1617,19 +1143,19 @@ class MainWindow(QMainWindow):
                 counts.append(f"{len(failures)} hata")
             if cancelled:
                 counts.append(f"{len(cancelled)} iptal")
-            self.status_label.setText("Kısmen tamamlandı · " + ", ".join(counts))
-            self.progress_percent.setText("Kısmi")
-            self.progress_item.setText("Tamamlanan dosyalar korundu")
+            self.activity.status_label.setText("Kısmen tamamlandı · " + ", ".join(counts))
+            self.activity.progress_percent.setText("Kısmi")
+            self.activity.progress_item.setText("Tamamlanan dosyalar korundu")
             if not failures:
-                self.progress_detail.setText("\n".join(filter(None, (f"{len(cancelled)} öğe iptal edildi", quality_details))))
+                self.activity.set_detail("\n".join(filter(None, (f"{len(cancelled)} öğe iptal edildi", quality_details))))
                 return
         else:
-            self.status_label.setText("İndirme başarısız")
-            self.progress.setValue(0)
-            self.progress_percent.setText("0%")
-            self.progress_item.setText(failures[0].error_message or "İndirme tamamlanamadı")
+            self.activity.status_label.setText("İndirme başarısız")
+            self.activity.progress.setValue(0)
+            self.activity.progress_percent.setText("0%")
+            self.activity.progress_item.setText(failures[0].error_message or "İndirme tamamlanamadı")
 
-        self.progress_detail.setText(quality_details)
+        self.activity.set_detail(quality_details)
         repairable = next(
             (
                 item for item in failures
@@ -1708,8 +1234,8 @@ class MainWindow(QMainWindow):
             return
         active.token.cancel()
         self._sync_operation_controls()
-        self.status_label.setText("İptal ediliyor…")
-        self.progress_detail.setText("Etkin işlem durduruluyor; gömülü motorun yanıtı beklenebilir")
+        self.activity.status_label.setText("İptal ediliyor…")
+        self.activity.set_detail("Etkin işlem durduruluyor; gömülü motorun yanıtı beklenebilir")
 
     def _confirm_close_active_operation(self) -> bool:
         answer = QMessageBox.question(
@@ -1736,7 +1262,7 @@ class MainWindow(QMainWindow):
             try:
                 confirmed = self._confirm_close_active_operation()
             except Exception as exc:
-                self.progress_detail.setText(redact_technical_detail(exc))
+                self.activity.set_detail(redact_technical_detail(exc))
                 return
             finally:
                 self._close_prompt_open = False
@@ -1755,8 +1281,8 @@ class MainWindow(QMainWindow):
             return
         active.token.cancel()
         self._sync_operation_controls()
-        self.status_label.setText("Kapatılıyor…")
-        self.progress_detail.setText("Etkin işlemin ve sahip olunan kaynakların durması bekleniyor")
+        self.activity.status_label.setText("Kapatılıyor…")
+        self.activity.set_detail("Etkin işlemin ve sahip olunan kaynakların durması bekleniyor")
 
     def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt API name
         if (watched is QApplication.instance() and event.type() == QEvent.Type.Quit
@@ -1768,13 +1294,9 @@ class MainWindow(QMainWindow):
 
 def run_app() -> int:
     app = QApplication.instance() or QApplication([])
-    # Explicitly setting a valid point size avoids the QFont point-size -1 warning
-    # observed on some Windows/Qt combinations when the system font is inherited.
-    app.setFont(QFont("Segoe UI", 10))
-    app.setStyleSheet(APP_STYLE)
+    configure_application(app)
     window = MainWindow(QueueStore(DependencyService.user_data_dir() / "queue.sqlite3"))
     window._apply_initial_window_size()
     window.show()
-    QTimer.singleShot(0, lambda: window._queue_action("recover"))
-    QTimer.singleShot(350, window.maybe_offer_dependency_repair)
+    QTimer.singleShot(0, lambda: window._refresh_components(startup=True))
     return app.exec()

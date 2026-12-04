@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Signal
-from PySide6.QtWidgets import QCheckBox, QComboBox, QFormLayout, QLabel, QPushButton, QSpinBox, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QCheckBox, QComboBox, QFormLayout, QPushButton, QSpinBox, QVBoxLayout, QWidget
 
 from youtube_downloader.core.media_options import BITRATES
 from youtube_downloader.core.models import AudioFormat, FilenameTemplate, MediaOptions, MediaType, SubtitleMode, SubtitleSource
@@ -14,10 +14,10 @@ class AdvancedOptionsPanel(QWidget):
         super().__init__()
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 8, 0, 8)
-        toggle = QPushButton("Gelişmiş seçenekler")
-        toggle.setObjectName("Ghost")
-        toggle.setCheckable(True)
-        layout.addWidget(toggle)
+        self.toggle = QPushButton("Gelişmiş seçenekler ▸")
+        self.toggle.setAccessibleName("Gelişmiş seçenekler")
+        self.toggle.setCheckable(True)
+        layout.addWidget(self.toggle)
         self.fields = QWidget()
         form = QFormLayout(self.fields)
         form.setContentsMargins(0, 0, 0, 0)
@@ -37,18 +37,17 @@ class AdvancedOptionsPanel(QWidget):
         self.rate.setSuffix(" KiB/sn")
         self.metadata = QCheckBox("Başlık ve kanal bilgisini göm")
         self.thumbnail = QCheckBox("Küçük resmi ayrı dosyaya kaydet")
-        self.estimate = QLabel()
-        self.estimate.setWordWrap(True)
-        form.addRow("Ses bit hızı", self.bitrate)
-        form.addRow("Altyazı dili", self.subtitle)
-        form.addRow("Altyazı çıktısı", self.subtitle_mode)
-        form.addRow("Dosya adı", self.filename)
-        form.addRow("Aktarım sınırı", self.rate)
+        for label, field in (("Ses bit hızı", self.bitrate), ("Altyazı dili", self.subtitle),
+                             ("Altyazı çıktısı", self.subtitle_mode), ("Dosya adı", self.filename),
+                             ("Aktarım sınırı", self.rate)):
+            field.setAccessibleName(label)
+            form.addRow(label, field)
         form.addRow(self.metadata)
         form.addRow(self.thumbnail)
-        form.addRow(self.estimate)
         layout.addWidget(self.fields)
-        toggle.toggled.connect(self.fields.setVisible)
+        self.toggle.toggled.connect(self.fields.setVisible)
+        self.toggle.toggled.connect(lambda expanded: self.toggle.setText(
+            "Gelişmiş seçenekler ▾" if expanded else "Gelişmiş seçenekler ▸"))
         self.fields.hide()
         self._format = None
         self._media_type = None
@@ -74,7 +73,9 @@ class AdvancedOptionsPanel(QWidget):
         self._subtitle_visibility()
 
     def _subtitle_visibility(self):
-        self.subtitle_mode.setEnabled(self.subtitle.currentData() is not None)
+        visible = self.subtitle.currentData() is not None
+        self.fields.layout().labelForField(self.subtitle_mode).setVisible(visible)
+        self.subtitle_mode.setVisible(visible)
 
     def set_thumbnail_available(self, available: bool) -> None:
         self.thumbnail.setEnabled(available)

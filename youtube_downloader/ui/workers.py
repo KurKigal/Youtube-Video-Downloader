@@ -15,7 +15,8 @@ from youtube_downloader.core.models import DownloadProgress, DownloadRequest, Do
 from youtube_downloader.core.operation import CancellationToken, OperationCancelled
 from youtube_downloader.core.results import BatchState, summarize_results
 from youtube_downloader.services.analyzer import MediaAnalyzer
-from youtube_downloader.services.dependency_repair import DependencyRepairService
+from youtube_downloader.services.dependencies import DependencyService, DependencyStatus
+from youtube_downloader.services.dependency_repair import DependencyRepairService, RepairResult
 from youtube_downloader.services.downloader import YtDlpBackend
 from youtube_downloader.services.engine_config import EngineConfig
 from youtube_downloader.services.history import HistoryItem, HistoryPage, HistoryService
@@ -232,12 +233,62 @@ class DownloadWorker(_OperationWorker):
             self._settle_download(results, exc)
 
 
+@dataclass(frozen=True, slots=True)
+class ComponentSnapshot:
+    statuses: tuple[DependencyStatus, ...] = ()
+    rollback: bool = False
+
+    @classmethod
+    def read(cls, dependencies: DependencyService):
+        statuses = tuple(dependencies.check_all())
+        active, previous, recovered = dependencies.managed_store.snapshot()
+        return cls(statuses, bool(active or previous or recovered))
+
+
+@dataclass(frozen=True, slots=True)
+class ComponentStatusOutcome:
+    snapshot: ComponentSnapshot | None = None
+    message: str = ""
+    startup: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class ComponentRepairOutcome:
+    result: RepairResult
+    snapshot: ComponentSnapshot | None
+    status_error: str = ""
+
+
+class ComponentStatusWorker(_OperationWorker):
+    def __init__(self, dependencies, operation_id, token, *, startup=False):
+        super().__init__(OperationKind.REPAIR, operation_id, token)
+        self.dependencies = dependencies
+        self.startup = startup
+
+    @Slot()
+    def run(self) -> None:
+        if not self._begin_run():
+            return
+        try:
+            self.token.check()
+            snapshot = ComponentSnapshot.read(self.dependencies)
+            self.token.check()
+            self._settle(OperationState.COMPLETED, ComponentStatusOutcome(snapshot, startup=self.startup))
+        except OperationCancelled:
+            self._settle(OperationState.CANCELLED, ComponentStatusOutcome(
+                message="Bileşen durumu denetimi iptal edildi.", startup=self.startup))
+        except Exception as exc:
+            self._settle(OperationState.FAILED, ComponentStatusOutcome(
+                message=redact_technical_detail(exc), startup=self.startup))
+
+
 class DependencyRepairWorker(_OperationWorker):
     def __init__(self, service: DependencyRepairService, components: set[str],
-                 operation_id: str | None = None, token: CancellationToken | None = None):
+                 operation_id: str | None = None, token: CancellationToken | None = None, *, refresh=None):
         super().__init__(OperationKind.REPAIR, operation_id, token)
         self.service = service
         self.components = set(components)
+        self.refresh = refresh
 
     @Slot()
     def run(self) -> None:
@@ -252,7 +303,13 @@ class DependencyRepairWorker(_OperationWorker):
 
             result = self.service.repair(self.components, report, token=self.token)
             # Repair owns its activation boundary; late cancellation cannot undo it.
-            self._settle(OperationState.COMPLETED if result.success else OperationState.FAILED, result)
+            payload = result
+            if self.refresh is not None:
+                try:
+                    payload = ComponentRepairOutcome(result, self.refresh())
+                except Exception as exc:
+                    payload = ComponentRepairOutcome(result, None, redact_technical_detail(exc))
+            self._settle(OperationState.COMPLETED if result.success else OperationState.FAILED, payload)
         except OperationCancelled as exc:
             self._settle(OperationState.CANCELLED, error=exc)
         except Exception as exc:
@@ -265,23 +322,26 @@ class QueueOutcome:
     message: str = ""
     clear_input: bool = False
     ran_tasks: bool = False
+    target: Path | None = None
 
 
 class QueueWorker(_OperationWorker):
-    def __init__(self, store, command, operation_id, token, *, clear_input=False, run_tasks=False):
+    def __init__(self, store, command, operation_id, token, *, clear_input=False, run_tasks=False, success_message=""):
         super().__init__(OperationKind.DOWNLOAD, operation_id, token)
         self.store, self.command = store, command
         self.clear_input = clear_input
         self.run_tasks = run_tasks
+        self.success_message = success_message
 
     @Slot()
     def run(self) -> None:
         if not self._begin_run():
             return
         error = ""
+        target = None
         try:
             self.token.check()
-            self.command(self.token, lambda event: self.progress.emit(self.operation_id, event))
+            target = self.command(self.token, lambda event: self.progress.emit(self.operation_id, event))
         except OperationCancelled:
             pass
         except Exception as exc:
@@ -293,8 +353,9 @@ class QueueWorker(_OperationWorker):
             error = error or redact_technical_detail(exc)
         state = (OperationState.FAILED if error else OperationState.CANCELLED if self.token.cancelled
                  else OperationState.COMPLETED)
-        self._settle(state, QueueOutcome(tasks, error, self.clear_input and not error and not self.token.cancelled,
-                                        self.run_tasks))
+        message = self.success_message if state is OperationState.COMPLETED else error
+        self._settle(state, QueueOutcome(tasks, message, self.clear_input and state is OperationState.COMPLETED,
+                                        self.run_tasks, target if state is OperationState.COMPLETED else None))
 
 
 @dataclass(frozen=True, slots=True)

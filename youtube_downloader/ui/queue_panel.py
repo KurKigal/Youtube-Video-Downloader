@@ -3,18 +3,18 @@ from __future__ import annotations
 from collections.abc import Callable
 from math import isfinite
 
-from PySide6.QtCore import Qt, QUrl
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QFrame, QHBoxLayout, QLabel, QMessageBox, QPlainTextEdit, QPushButton, QTreeWidget, QTreeWidgetItem,
+    QFrame, QHeaderView, QLabel, QMessageBox, QPlainTextEdit, QPushButton, QTreeWidget, QTreeWidgetItem,
     QVBoxLayout,
 )
 
 from youtube_downloader.core.download_queue import ACTIVE, RETRYABLE, QueueTask, TaskState
 from youtube_downloader.core.errors import MEDIA_OPTION_ERRORS
 from youtube_downloader.core.formats import requested_quality
-from youtube_downloader.core.models import MediaType
+from youtube_downloader.core.models import AudioFormat, MediaType, QualityIntent, VideoProfile
 from youtube_downloader.services.queue_manager import QueueProgress
+from youtube_downloader.ui.components import ActionLayout, page_title
 
 
 _LABEL = {
@@ -22,12 +22,12 @@ _LABEL = {
     TaskState.PROCESSING: "İşleniyor", TaskState.PAUSED: "Duraklatıldı", TaskState.INTERRUPTED: "Kesintiye uğradı",
     TaskState.COMPLETED: "Tamamlandı", TaskState.FAILED: "Başarısız", TaskState.CANCELLED: "İptal edildi",
 }
+_VIDEO_PROFILE = {VideoProfile.COMPATIBLE_MP4: "MP4", VideoProfile.BEST_QUALITY: "Kaynak", VideoProfile.ORIGINAL: "Orijinal"}
 
 
 class QueuePanel(QFrame):
     def __init__(self, dispatch: Callable):
         super().__init__()
-        self.setObjectName("Card")
         self.dispatch = dispatch
         self.tasks: tuple[QueueTask, ...] = ()
         self.rows = {}
@@ -37,45 +37,58 @@ class QueuePanel(QFrame):
         self.can_add_selection = False
 
         layout = QVBoxLayout(self)
-        title = QLabel("İndirme kuyruğu")
-        title.setObjectName("SectionTitle")
-        layout.addWidget(title)
+        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setSpacing(8)
+        layout.addWidget(page_title("İndirmeler"))
         self.input = QPlainTextEdit()
         self.input.setPlaceholderText("Her satıra bir YouTube video veya oynatma listesi bağlantısı")
-        self.input.setMaximumHeight(80)
+        self.input.setAccessibleName("Kuyruğa eklenecek bağlantılar")
+        self.input.setTabChangesFocus(True)
+        self.input.setFixedHeight(self.input.fontMetrics().height() * 2 + 16)
         self.input.textChanged.connect(self._sync)
         layout.addWidget(self.input)
 
         self.tree = QTreeWidget()
-        self.tree.setHeaderLabels(["Başlık", "Biçim / kalite", "Durum", "İlerleme"])
-        self.tree.setColumnWidth(0, 265)
-        self.tree.setColumnWidth(1, 180)
-        self.tree.setColumnWidth(2, 135)
+        self.tree.setAccessibleName("İndirme sırası ve görev durumu")
+        self.tree.setHeaderLabels(["Sıra / başlık", "Biçim / kalite", "Durum", "İlerleme"])
+        self.tree.setAlternatingRowColors(True)
+        self.tree.setUniformRowHeights(True)
+        self.tree.setIndentation(16)
+        header = self.tree.header()
+        header.setStretchLastSection(False)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        self.tree.setColumnWidth(1, 132)
+        self.tree.setColumnWidth(2, 128)
         self.tree.itemSelectionChanged.connect(self._sync)
-        layout.addWidget(self.tree)
 
         self.buttons = {}
-        for group in (
-            (("add", "Bağlantıları ekle"), ("selection", "Analiz seçimini ekle"),
-             ("start", "Seçili görevi başlat"), ("start_all", "Kuyruğu başlat"), ("cancel", "İptal")),
-            (("up", "Yukarı"), ("down", "Aşağı"), ("retry", "Yeniden denemeye al"),
-             ("recover", "Yenile / kurtarmayı denetle"), ("remove", "Kaydı kaldır")),
-            (("open", "Dosyayı aç"), ("folder", "Klasörü aç"), ("clear", "Tamamlanan kayıtları temizle")),
-        ):
-            line = QHBoxLayout()
+        for index, group in enumerate((
+            (("add", "Bağlantıları ekle"), ("selection", "Analiz seçimini ekle"), ("start_all", "Kuyruğu başlat")),
+            (("start", "Seçili görevi başlat"), ("cancel", "İptal"), ("up", "Yukarı"), ("down", "Aşağı"),
+             ("retry", "Yeniden dene"), ("recover", "Kurtarmayı denetle")),
+            (("open", "Dosyayı aç"), ("folder", "Klasörü aç"), ("remove", "Kaydı kaldır"),
+             ("clear", "Tamamlananları temizle")),
+        )):
+            line = ActionLayout()
             for action, caption in group:
                 button = QPushButton(caption)
-                button.setObjectName("Ghost")
+                if action == "start_all":
+                    button.setObjectName("Primary")
                 button.clicked.connect(lambda _checked=False, key=action: self._action(key))
                 self.buttons[action] = button
                 line.addWidget(button)
-            line.addStretch(1)
             layout.addLayout(line)
+            if index == 0:
+                layout.addWidget(self.tree, 1)
         self.message = QLabel()
         self.message.setTextFormat(Qt.TextFormat.PlainText)
         self.message.setWordWrap(True)
         self.message.setObjectName("Muted")
         layout.addWidget(self.message)
+        self.empty = QLabel("Kuyruk boş.")
+        self.empty.setObjectName("Muted")
+        layout.addWidget(self.empty)
         self.buttons["retry"].setToolTip("Kısmi aktarım yalnızca aynı oturumda motor doğrularsa sürdürülebilir.")
         self._sync()
 
@@ -93,6 +106,9 @@ class QueuePanel(QFrame):
         if item:
             return item.output
         return next((child.output for child in task.items if child.output), None) if task else None
+
+    def selected_output(self):
+        return self._output(*self._selected())
 
     def _sync(self) -> None:
         task, item = self._selected()
@@ -121,15 +137,24 @@ class QueuePanel(QFrame):
         expanded = {task_id for task_id, row in self.rows.items() if row.isExpanded()}
         self.tasks, self.rows, self.live_revisions = tasks, {}, {}
         self.tree.clear()
-        for task in tasks:
+        self.empty.setVisible(not tasks)
+        for order, task in enumerate(tasks, 1):
             request = task.request
-            policy = (request.audio_format.value.upper() if request.media_type is MediaType.AUDIO else
-                      f"{request.video_profile.value.replace('_', ' ')} · {requested_quality(request).label}")
+            if request.media_type is MediaType.AUDIO:
+                policy = "Kaynak ses" if request.audio_format is AudioFormat.BEST else request.audio_format.value.upper()
+                if request.options.bitrate_kbps is not None:
+                    policy += f" · {request.options.bitrate_kbps} kb/sn"
+            else:
+                quality = requested_quality(request)
+                label = f"≤{quality.height}p" if quality.intent is QualityIntent.MAXIMUM and quality.height else quality.label
+                policy = f"{_VIDEO_PROFILE[request.video_profile]} · {label}"
             summary = f"{sum(item.output is not None for item in task.items)}/{len(task.items)}" if task.items else ""
             state = _LABEL[task.state] + (" · çıktı belirsiz" if task.uncertain and task.state is TaskState.INTERRUPTED else "")
-            row = QTreeWidgetItem(self.tree, [task.title, policy, state, summary])
+            row = QTreeWidgetItem(self.tree, [f"{order}. {task.title}", policy, state, summary])
             row.setData(0, Qt.ItemDataRole.UserRole, (task.id, None))
-            row.setToolTip(0, task.request.url)
+            row.setToolTip(0, f"{task.title}\n{task.request.url}")
+            row.setToolTip(1, policy)
+            row.setToolTip(2, state)
             if task.error:
                 row.setToolTip(2, MEDIA_OPTION_ERRORS.get(task.error, task.error))
             self.rows[task.id] = row
@@ -141,8 +166,7 @@ class QueuePanel(QFrame):
                 child.setData(0, Qt.ItemDataRole.UserRole, (task.id, item.id))
                 if item.error:
                     child.setToolTip(2, MEDIA_OPTION_ERRORS.get(item.error, item.error))
-                if item.output:
-                    child.setToolTip(0, str(item.output))
+                child.setToolTip(0, "\n".join(filter(None, (item.entry.title, str(item.output) if item.output else ""))))
                 if selected_item and selected_item.id == item.id:
                     self.tree.setCurrentItem(child)
             row.setExpanded(task.id in expanded or bool(selected_item and selected_item in task.items))
@@ -154,30 +178,34 @@ class QueuePanel(QFrame):
             return
         self.live_revisions[event.task_id] = event.revision
         row.setText(2, _LABEL[event.state])
+        row.setToolTip(2, _LABEL[event.state])
         if event.progress:
             progress = event.progress
             estimate = "≈" if progress.total_is_estimate else ""
             fraction = f"{estimate}%{progress.percent:.0f}" if progress.percent is not None and isfinite(progress.percent) else ""
             stream = f"{progress.stream_index}/{progress.stream_count} akış" if progress.stream_index and progress.stream_count else ""
-            metrics = [stream, fraction, progress.speed,
-                       f"Kalan {progress.eta}" if progress.eta else ""]
-            row.setText(3, " · ".join(part for part in metrics if part) or progress.status)
+            metrics = " · ".join(filter(None, (fraction, progress.speed, progress.eta)))
+            row.setText(3, metrics or progress.status)
+            row.setToolTip(3, "\n".join(filter(None, (progress.status, stream, metrics))))
         else:
             row.setText(3, "")
+            row.setToolTip(3, "")
 
     def _action(self, action: str) -> None:
         if not self.buttons[action].isEnabled():
             return
-        task, item = self._selected()
-        if action in {"open", "folder"}:
-            output = self._output(task, item)
-            path = output.parent if action == "folder" else output
-            if not path.exists() or not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
-                self.message.setText("Dosya veya klasör açılamadı. Çıktı taşınmış olabilir.")
-            return
-        if action == "remove" and task.uncertain:
-            reply = QMessageBox.question(self, "Kurtarma kaydı",
-                                         "Bu işlem doğrulanmamış çıktı kaydını kaldırır. Dosyalar korunur. Devam edilsin mi?")
+        task, _ = self._selected()
+        if action in {"remove", "clear"}:
+            if action == "clear":
+                message = "Tamamlanan görev kayıtları temizlensin mi? Dosyalar korunur."
+            elif task.uncertain:
+                message = "Doğrulanmamış çıktı kaydı kaldırılsın mı? Dosyalar korunur."
+            else:
+                message = "Seçili görev kaydı kaldırılsın mı? Dosyalar korunur."
+            reply = QMessageBox.question(
+                self, "İndirme kuyruğu", message, QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
             if reply != QMessageBox.StandardButton.Yes:
                 return
         self.dispatch(action, task.id if task else None)

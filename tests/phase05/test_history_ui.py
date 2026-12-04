@@ -47,7 +47,7 @@ def test_immediate_download_and_history_controls(tmp_path, monkeypatch):
     try:
         view.start_download()
         _pump(app, lambda: view._active_operation is None)
-        view.history_button.click()
+        view.shell.navigation["history"].click()
         panel = view.history_panel
         _pump(app, lambda: panel.table.rowCount() == 1 and view._active_operation is None)
         panel.table.selectRow(0)
@@ -59,7 +59,17 @@ def test_immediate_download_and_history_controls(tmp_path, monkeypatch):
         _pump(app, lambda: panel.table.rowCount() == 0 and view._active_operation is None)
         panel.search.clear()
         _pump(app, lambda: panel.table.rowCount() == 1 and view._active_operation is None)
+        panel.media.setCurrentIndex(panel.media.findData("mp3"))
+        _pump(app, lambda: panel.table.rowCount() == 0 and view._active_operation is None)
+        panel.media.setCurrentIndex(panel.media.findData("mp4"))
+        _pump(app, lambda: panel.table.rowCount() == 1 and view._active_operation is None)
+        panel.status.setCurrentIndex(panel.status.findData("failed"))
+        _pump(app, lambda: panel.table.rowCount() == 0 and view._active_operation is None)
+        panel.status.setCurrentIndex(panel.status.findData("completed"))
+        _pump(app, lambda: panel.table.rowCount() == 1 and view._active_operation is None)
         monkeypatch.setattr(QMessageBox, "question", lambda *_: QMessageBox.StandardButton.No)
+        panel.table.selectRow(0)
+        panel.buttons["remove"].click()
         panel.buttons["clear"].click()
         assert panel.table.rowCount() == 1
         monkeypatch.setattr(QMessageBox, "question", lambda *_: QMessageBox.StandardButton.Yes)

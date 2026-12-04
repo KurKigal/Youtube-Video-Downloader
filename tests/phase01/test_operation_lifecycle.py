@@ -75,9 +75,9 @@ def window(app, monkeypatch, tmp_path):
     previous_handler = qInstallMessageHandler(lambda kind, context, message: messages.append(message))
     view = MainWindow()
     view.save_path = tmp_path
-    view.path_display.setText(str(tmp_path))
+    view.download_page.path_display.setText(str(tmp_path))
     view._confirm_close_active_operation = lambda: True
-    view.url_input.setText("https://www.youtube.com/watch?v=abcdefghijk")
+    view.download_page.url_input.setText("https://www.youtube.com/watch?v=abcdefghijk")
     view.show()
     app.processEvents()
     yield view
@@ -260,13 +260,13 @@ def test_stab001_conflicting_entry_points_reject_while_thread_owned(window, app,
         window.analyze_url()
         window.start_download()
         window._start_dependency_repair({"Deno"}, retry_action="download")
-        window.url_input.returnPressed.emit()
+        window.download_page.url_input.returnPressed.emit()
     app.processEvents()
     assert window._active_operation is active
     assert service.calls == 1
     assert service.execution_thread is not app.thread()
-    assert not window.analyze_button.isEnabled()
-    assert not window.download_button.isEnabled()
+    assert not window.download_page.analyze_button.isEnabled()
+    assert not window.download_page.download_button.isEnabled()
     window.cancel_download()
     window.cancel_download()
     pump_until(app, lambda: window._active_operation is None)
@@ -275,11 +275,11 @@ def test_stab001_conflicting_entry_points_reject_while_thread_owned(window, app,
 def test_stab001_repeated_enter_does_not_start_second_analysis(window, app, tmp_path):
     service = BlockingService(OperationKind.ANALYSIS, tmp_path)
     window.analyzer = service
-    window.url_input.setFocus()
-    QTest.keyClick(window.url_input, Qt.Key.Key_Return)
+    window.download_page.url_input.setFocus()
+    QTest.keyClick(window.download_page.url_input, Qt.Key.Key_Return)
     pump_until(app, service.started.is_set)
     for _ in range(5):
-        window.url_input.returnPressed.emit()
+        window.download_page.url_input.returnPressed.emit()
         window.analyze_url()
     assert service.calls == 1
     window.cancel_download()
@@ -294,7 +294,7 @@ def test_stab004_real_qthread_exception_settles_and_releases_registry(window, ap
     pump_until(app, lambda: window._active_operation is None)
     assert window._last_operation_outcome.state is OperationState.FAILED
     assert not any(thread.isRunning() for thread in window.findChildren(QThread))
-    assert window.analyze_button.isEnabled()
+    assert window.download_page.analyze_button.isEnabled()
 
 
 def test_stab003_worker_initialization_failure_restores_idle(window, monkeypatch):
@@ -304,14 +304,14 @@ def test_stab003_worker_initialization_failure_restores_idle(window, monkeypatch
     window.analyze_url()
     assert window._active_operation is None
     assert window._last_operation_outcome.state is OperationState.FAILED
-    assert window.analyze_button.isEnabled()
+    assert window.download_page.analyze_button.isEnabled()
 
 
 def test_stab001_stale_terminal_progress_and_cleanup_cannot_touch_current(window, app, tmp_path):
     service = start_blocked(window, OperationKind.ANALYSIS, tmp_path)
     pump_until(app, service.started.is_set)
     current = window._active_operation
-    text = window.status_label.text()
+    text = window.activity.status_label.text()
     stale = OperationOutcome("obsolete", OperationKind.ANALYSIS, OperationState.COMPLETED,
                              (analysis_result(), None))
     window._operation_terminal(stale)
@@ -321,7 +321,7 @@ def test_stab001_stale_terminal_progress_and_cleanup_cannot_touch_current(window
     old_thread.finished.emit()
     app.processEvents()
     assert window._active_operation is current
-    assert window.status_label.text() == text
+    assert window.activity.status_label.text() == text
     window.cancel_download()
     pump_until(app, lambda: window._active_operation is None)
 
@@ -340,7 +340,7 @@ def test_stab001_settled_subscriber_starting_new_work_suppresses_old_presentatio
     pump_until(app, second.started.is_set)
     assert window._active_operation is not None
     assert window.analysis is None  # the older completion must not render over newer work
-    assert window.status_label.text() == "Video analiz ediliyor…"
+    assert window.activity.status_label.text() == "Video analiz ediliyor…"
     window.cancel_download()
     pump_until(app, lambda: window._active_operation is None)
 
@@ -386,36 +386,28 @@ def test_repair_success_notification_details_are_bounded_and_redacted(window):
     result = SimpleNamespace(success=True, installed=("Deno",), failed=(),
                              details="Warning https://example.invalid/file?token=private " + "x" * 5000)
     window._repair_finished(result)
-    assert "private" not in window.progress_detail.text()
-    assert len(window.progress_detail.text()) < 300
+    assert "private" not in window.activity.progress_detail.text()
+    assert len(window.activity.progress_detail.text()) < 300
 
 
-def test_phase03_component_menu_routes_only_selected_component(window, monkeypatch):
-    from youtube_downloader.ui import main_window
+def test_phase03_component_actions_route_only_selected_component(window, monkeypatch):
+    from youtube_downloader.ui.main_window import ManagedComponentService
+    from youtube_downloader.ui.workers import ComponentSnapshot
 
     calls = []
-
-    class TestMenu:
-        def __init__(self, _parent):
-            self.actions = []
-
-        def addAction(self, label):
-            self.actions.append(label)
-            return label
-
-        def addSeparator(self):
-            pass
-
-        def exec(self, _position):
-            return next(label for label in self.actions if label == "Deno kur / onar")
-
-    monkeypatch.setattr(main_window, "QMenu", TestMenu)
+    monkeypatch.setattr(ManagedComponentService, "_supports_repair", staticmethod(lambda: True))
     monkeypatch.setattr(window, "_start_dependency_repair", calls.append)
-    window._manage_components()
-    assert calls == [{"Deno"}]
+    window._apply_component_snapshot(ComponentSnapshot(rollback=True))
+    window._sync_operation_controls()
+    window.shell.navigate("engine")
+    actions = ("check-engine", "yt-dlp", "FFmpeg", "Deno", "rollback")
+    for action in actions:
+        window.engine_page.buttons[action].click()
+    assert calls == [{action} for action in actions]
     window._closing = True
-    window._manage_components()
-    assert calls == [{"Deno"}]
+    window._sync_operation_controls()
+    window.engine_page.buttons["FFmpeg"].click()
+    assert calls == [{action} for action in actions]
 
 
 def test_stab004_terminal_signal_does_not_release_still_running_thread(window, app, monkeypatch):
@@ -435,7 +427,7 @@ def test_stab004_terminal_signal_does_not_release_still_running_thread(window, a
         assert active.thread.isRunning()
         window.analyze_url()
         assert window._active_operation is active
-        assert not window.analyze_button.isEnabled()
+        assert not window.download_page.analyze_button.isEnabled()
     finally:
         release.set()
     pump_until(app, lambda: window._active_operation is None)
@@ -497,12 +489,12 @@ def test_eng001_partial_cancel_and_empty_results_have_truthful_ui(window, tmp_pa
     completed = completed_result(tmp_path)
     cancelled = DownloadResult(False, "Video", error_code="cancelled")
     window._download_finished([completed, cancelled])
-    assert "1 başarılı" in window.status_label.text()
-    assert "1 iptal" in window.status_label.text()
-    assert window.progress_percent.text() != "100%"
+    assert "1 başarılı" in window.activity.status_label.text()
+    assert "1 iptal" in window.activity.status_label.text()
+    assert window.activity.progress_percent.text() != "100%"
     window._download_finished([])
-    assert window.status_label.text() == "İndirme başlatılamadı"
-    assert window.progress_percent.text() == "0%"
+    assert window.activity.status_label.text() == "İndirme başlatılamadı"
+    assert window.activity.progress_percent.text() == "0%"
 
 
 def test_stab002_qt_close_during_native_ffmpeg_reaps_only_owned_child(window, app, tmp_path, monkeypatch):
@@ -567,7 +559,7 @@ def analyze(url, *, config, token):
     token.check()
     return AnalysisResult(url, 'Synthetic', False, [], [])
 window.analyzer = SimpleNamespace(analyze=analyze)
-window.url_input.setText('https://www.youtube.com/watch?v=abcdefghijk')
+window.download_page.url_input.setText('https://www.youtube.com/watch?v=abcdefghijk')
 window.show()
 window.analyze_url()
 QTimer.singleShot(30, app.quit)

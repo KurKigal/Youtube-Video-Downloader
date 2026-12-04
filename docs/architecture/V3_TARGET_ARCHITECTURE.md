@@ -53,7 +53,7 @@ existing main window; a general dependency-injection framework is unnecessary.
 | `services/dependency_manager.py`, update service | Discover/validate external components; consented transactional installs | Split discovery and installation policy from existing dependency services in Phase 03. |
 | `services/queue_manager.py` | Legal state changes, scheduling, concurrency limits, shutdown coordination | Phase 04 only; avoid a competing scheduler in the view. |
 | `storage` | Tasks, attempts, artifacts, history and schema migrations | Add SQLite in Phase 04; Phase 05 adds history-facing queries. |
-| `ui` | View state, presentation, user decisions and Qt worker adapters | Incremental controller extraction first, full page/QSS redesign Phase 07. |
+| `ui` | View state, presentation, user decisions and Qt worker adapters | Phase 07 mounts each page once in `DesktopShell`. `MainWindow` coordinates request state and workers. `themes.py` holds the palette tokens and shared QSS. |
 | settings / notifications | Local settings and OS messages | Phases 08/09; no telemetry/backend. |
 
 The proposed `core/models/` and `errors/` directories are logical groupings, not
@@ -119,6 +119,13 @@ UI slots run on the GUI thread. Blocking dependency probes and filesystem-heavy
 operations run outside it. Services must not show QMessageBox, process Qt events
 or call widgets. Runtime refresh must not replace another attempt's converter
 instance or lose its active-process handle.
+
+Phase 07 shares the operation registry across all pages. Navigation changes the
+visible widget and optionally requests a lazy history read when the registry is
+idle. Read-only component health probes use the registry, while installation,
+repair and rollback also honor the existing execution lease. The engine is
+resolved again during download execution. Presentation reads the latest
+component status snapshot for early repair guidance.
 
 ## Filesystem and component transactions
 

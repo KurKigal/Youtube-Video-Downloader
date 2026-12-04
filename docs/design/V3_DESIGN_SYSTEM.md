@@ -1,35 +1,17 @@
 # V3 Modern Utilitarian design system
 
-Proposal only. Phase 00 changes no QSS, sidebar, widgets, translations or runtime
-settings. The product remains free, advertisement-free, account-free,
-local-first, privacy-conscious and lightweight. No backend, cloud account,
-subscription or analytics SDK is required.
+Phase 07 implements the Modern Utilitarian design in PySide6. The product
+remains free, advertisement-free, account-free, local-first and lightweight.
 
-## Baseline evaluation
+## Desktop shell
 
-The active interface is one PySide6 MainWindow with a scrollable layout,
-responsive preview/options grid, playlist table and progress panel
-(`ui/main_window.py:285-502`). Stacking occurs below width 980 (`522-540`), with
-720x560 minimum window size (`261`). Existing strengths include clear grouped
-controls, a real folder picker, preview aspect-ratio preservation, labels,
-explicit browser choice and visible cancel/progress feedback. Preserve these
-functional affordances during later changes.
+Five sidebar destinations keep their widgets mounted during navigation. The
+sidebar narrows to labeled icon buttons at compact widths. The app opens on
+New Download, where layout managers stack the preview and form when necessary.
+Output actions stay visible below the form, and a shared activity strip follows
+the current operation across pages. Native window decorations remain in use.
 
-`UI-001` (P2): the global hardcoded dark QSS (`41-214`) uses near-black/blue
-surfaces, a saturated primary blue and 16px card radii. These differ from the
-owner's neutral, compact Modern Utilitarian direction. Turkish strings are
-embedded throughout the view, Segoe UI is forced at startup (`1067-1071`) and
-there is no light/system-theme or translation mechanism. This is future design
-work, not a reason to alter the Phase-00 runtime.
-
-An automated Windows offscreen idle smoke constructed/shown/closed MainWindow
-with dependency refresh mocked, verified its default cookie selection was None
-and no active threads, and observed the minimum dimensions. It does not validate
-human usability, real monitor scaling, screen readers, native dialogs, active
-downloads, keyboard completeness or Linux rendering. No visual redesign was
-implemented or approved by that smoke.
-
-## Initial tokens
+## Theme tokens
 
 | Token | Dark | Light |
 | --- | --- | --- |
@@ -50,8 +32,8 @@ remain square. Status colors need text/icon equivalents, not color alone.
 
 Calculated from the exact sRGB tokens using relative luminance and
 `(lighter + 0.05) / (darker + 0.05)`; values below are rounded for display.
-The initial text pairs meet the 4.5:1 normal-text target. These calculations do
-not certify the unimplemented controls or a complete accessibility audit.
+The text pairs meet the 4.5:1 normal-text target. The targeted tests also
+verify enabled control boundaries, accent-filled text and focus contrast.
 
 | Pair | Dark ratio | Light ratio |
 | --- | --- | --- |
@@ -97,20 +79,19 @@ a claim of complete desktop accessibility conformance.
 - Support HiDPI assets without blurred upscaling. Avoid fixed layouts tied to one
   screenshot; test fractional scaling and multi-monitor moves on native systems.
 
-## Proposed navigation and page ownership
+## Navigation and page ownership
 
-| Page | Responsibility | State owner and scope |
-| --- | --- | --- |
-| New Download | URL(s), analysis preview, explicit format/profile/auth/output selection, submit action | Controller/engine analysis; no independent download implementation in widgets. Multiple URLs rely on Phase 04. |
-| Downloads | Queue, active phase, progress, per-task errors, allowed cancel/pause/retry actions | QueueManager; unavailable pause is hidden/disabled with clear reason, not promised universally. |
-| History | Search/filter local results, check output availability, open file/folder and explicit history removal | HistoryService/repositories from Phase 05; deleting history does not silently delete media. |
-| Engine & Components | Active engine/component versions, origins, health, explicit update/repair consent and rollback | EngineManager/DependencyManager from Phase 03; distinguish missing, invalid and outdated. |
-| Settings | Language/theme, defaults, output path and window behavior | Local SettingsService from Phase 08; no account requirement. |
+| Page | Responsibility |
+| --- | --- |
+| New Download | Media analysis, file size evidence, output path, authentication, format selection and Phase 06 options. Requests remain coordinated by MainWindow. |
+| Downloads | Serial queue, task order, stages, progress, cancellation, retries, recovery and output actions through QueueManager and QueueStore. |
+| History | Local pages, title/URL search, status and format filters, file availability and companion references through HistoryService. Confirmed removal preserves media. |
+| Engine & Components | Actual versions, sources and health. The standalone preference shares the download configuration. The existing component service owns updates, verification, installation and rollback. |
+| Settings | Functional dark and light theme preview for the current session. |
 
-Sidebar navigation is Phase 07 after these services exist. Do not create empty
-pages that imply unfinished features work. The initial download form remains
-the primary workflow; queue/history are functional lists rather than decorative
-statistics dashboards.
+The palettes and shared QSS live in `ui/themes.py`. The shell draws the five
+line icons with Qt at multiple pixel densities. Reusable surface, label and
+scroll helpers live in `ui/components.py`.
 
 ## Feedback and interaction
 
@@ -129,20 +110,11 @@ network work should be added by a design refresh.
 
 ## Themes, language and delivery gates
 
-Phase 07 builds modular page/components with these tokens, accessible states and
-keyboard/HiDPI behavior. Phase 08 adds Light, Dark and System modes plus English
-and Turkish. System mode follows platform appearance changes where Qt supports
-them; explicit modes override system. Keep settings local and migrate them
-without affecting downloads.
+Dark is the initial appearance. Phase 08 adds persistent appearance, system
+theme and English/Turkish translations while retaining the existing page and
+operation boundaries.
 
-Use translation keys/Qt tooling consistently; avoid concatenating translated
-sentences or embedding English plural assumptions. Test longer Turkish strings,
-mixed Unicode titles, bidirectional filenames and numeric/date formatting.
-Window geometry must be clamped to available displays on restore.
-
-Required later validation: token contrast including focus/selected/disabled
-states; keyboard-only operation; screen-reader names/roles; 100/125/150/200%
-scaling; light/dark/system transitions; narrow windows; English/Turkish text;
-high-contrast/system preferences; active-work errors/cancel; frozen Windows and
-native Linux rendering. No theme or localization acceptance is claimed in
-Phase 00.
+The [Phase 07 report](../reports/PHASE_07_IMPLEMENTATION_REPORT.md) records
+Windows captures and keyboard, resizing and parity checks. Native Linux,
+screen-reader behavior, multi-monitor moves, system appearance and packaged
+execution remain separate validation gates.
