@@ -4,6 +4,7 @@ param(
     [string] $PythonPackage,
     [string] $Wheelhouse,
     [string] $SourceCache,
+    [string] $NativeCache,
     [switch] $BuildOnly
 )
 
@@ -20,6 +21,7 @@ if (Test-Path -LiteralPath $OutputDirectory) { throw 'Select a new output direct
 if ($PythonPackage) { $PythonPackage = (Resolve-Path -LiteralPath $PythonPackage).Path }
 if ($Wheelhouse) { $Wheelhouse = (Resolve-Path -LiteralPath $Wheelhouse).Path }
 if ($SourceCache) { $SourceCache = (Resolve-Path -LiteralPath $SourceCache).Path }
+if ($NativeCache) { $NativeCache = (Resolve-Path -LiteralPath $NativeCache).Path }
 
 function Invoke-Checked {
     param([string] $Program, [string[]] $Arguments)
@@ -42,6 +44,19 @@ if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant
 $base = Join-Path $OutputDirectory 'cpython'
 [IO.Compression.ZipFile]::ExtractToDirectory($archive, $base)
 $bootstrap = Join-Path $base 'tools/python.exe'
+$nativeBuild = Join-Path $OutputDirectory 'native'
+$nativeArguments = @('-I', (Join-Path $ProjectRoot 'scripts/windows_native_runtime.py'),
+    (Join-Path $config 'toolchain.json'), $nativeBuild)
+if ($NativeCache) { $nativeArguments += @('--cache', $NativeCache) }
+Invoke-Checked $bootstrap $nativeArguments
+# The staging interpreter must exit before replacing the OpenSSL DLLs it loaded.
+foreach ($file in 'libcrypto-3.dll', 'libssl-3.dll', 'pyexpat.pyd', '_elementtree.pyd', 'Expat-LICENSE.txt') {
+    Copy-Item -LiteralPath (Join-Path $nativeBuild "runtime/$file") -Destination (Join-Path $base "tools/DLLs/$file")
+}
+$nativeActual = & $bootstrap -I -c 'import ssl, pyexpat, _elementtree; from xml.etree.ElementTree import fromstring; assert fromstring("<root/>").tag == "root"; print(ssl.OPENSSL_VERSION.split()[1], pyexpat.EXPAT_VERSION)'
+$nativeExpected = "$($toolchain.native_updates.openssl.version) expat_$($toolchain.native_updates.expat.version)"
+if ($LASTEXITCODE -ne 0 -or $nativeActual -cne $nativeExpected) { throw 'Native runtime version or XML smoke mismatch.' }
+Write-Output "Verified runtime $nativeActual"
 $venv = Join-Path $OutputDirectory 'env'
 Invoke-Checked $bootstrap @('-I', '-m', 'venv', $venv)
 $python = Join-Path $venv 'Scripts/python.exe'

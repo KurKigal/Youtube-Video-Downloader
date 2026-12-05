@@ -3,5 +3,32 @@
   "platform": "windows-x64",
   "url": "https://api.nuget.org/v3-flatcontainer/python/3.14.10/python.3.14.10.nupkg",
   "sha256": "f54ba67c9951c3d773ea47d2bb095150c037c399f0423a968bcda22809241784",
-  "source": "https://www.python.org/downloads/release/python-31410/"
+  "source": "https://www.python.org/downloads/release/python-31410/",
+  "native_updates": {
+    "msvc": "14.44",
+    "cpython_source": {
+      "name": "Python-3.14.10.tar.xz",
+      "url": "https://www.python.org/ftp/python/3.14.10/Python-3.14.10.tar.xz",
+      "sha256": "de414a57119abef52784d8993e341d53aed635fc2b05c2607d9f98a2c5b72032",
+      "root": "Python-3.14.10"
+    },
+    "expat": {
+      "version": "2.11.0",
+      "name": "expat-cpython-backport.tar.gz",
+      "url": "https://codeload.github.com/python/cpython/tar.gz/8a4d2a48c96511b1f4433e8b712d4c2225188ac6",
+      "sha256": "9478a45c1444b00f3591fbf4fb932f664ed42b1d88758234bc30e990a4035b48",
+      "root": "cpython-8a4d2a48c96511b1f4433e8b712d4c2225188ac6"
+    },
+    "openssl": {
+      "version": "3.5.10",
+      "name": "cpython-openssl-bin-3.5.10.tar.gz",
+      "url": "https://codeload.github.com/python/cpython-bin-deps/tar.gz/refs/tags/openssl-bin-3.5.10",
+      "sha256": "507bb870577e7d925f4ac57170dec5d54076ceef9c95c8160da840771a3b5680",
+      "root": "cpython-bin-deps-openssl-bin-3.5.10",
+      "dlls": {
+        "libcrypto-3.dll": "2e9c9fc7863e9eeb8bc5a75b6e149425fe89e55bd6215928daeedba495baa01a",
+        "libssl-3.dll": "bb341d208efc9bd568ee39200c7fe590057a4ffc08f1553978e11cd740e0caa9"
+      }
+    }
+  }
 }

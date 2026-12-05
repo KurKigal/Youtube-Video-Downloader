@@ -1,6 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
 from pathlib import Path
 from runpy import run_path
+import sys
 
 from PyInstaller.utils.hooks import collect_all
 from PyInstaller.utils.win32.versioninfo import (
@@ -42,16 +43,22 @@ a = Analysis(
 qt_plugins = {"platforms/qwindows.dll", "imageformats/qjpeg.dll", "imageformats/qico.dll",
               "imageformats/qgif.dll", "imageformats/qwebp.dll", "imageformats/qsvg.dll",
               "iconengines/qsvgicon.dll", "styles/qmodernwindowsstyle.dll"}
-msvc_runtime = ("vcruntime140", "msvcp140", "concrt140", "vcomp140")
+system_runtime = ("vcruntime140", "msvcp140", "concrt140", "vcomp140", "api-ms-win-", "ext-ms-win-")
+unneeded_binaries = {"ucrtbase.dll", "libssl-3-x64.dll", "libcrypto-3-x64.dll", "d3dcompiler_47.dll",
+                     "opengl32sw.dll", "dxil.dll", "dxcompiler.dll"}
+verified_roots = (Path(sys.base_prefix).resolve(), Path(sys.prefix).resolve())
 
 
 def keep_binary(entry):
     path = entry[0].replace("\\", "/").lower()
     filename = path.rsplit("/", 1)[-1]
-    if filename.startswith(msvc_runtime) or filename in {"d3dcompiler_47.dll", "opengl32sw.dll", "dxil.dll", "dxcompiler.dll"}:
+    if filename.startswith(system_runtime) or filename in unneeded_binaries:
         return False
-    if path.startswith("pyside6/plugins/"):
-        return path.removeprefix("pyside6/plugins/") in qt_plugins
+    if path.startswith("pyside6/plugins/") and path.removeprefix("pyside6/plugins/") not in qt_plugins:
+        return False
+    source = Path(entry[1]).resolve()
+    if not any(source.is_relative_to(base) for base in verified_roots):
+        raise ValueError(f"Native library is outside the locked build environment: {source}")
     return True
 
 

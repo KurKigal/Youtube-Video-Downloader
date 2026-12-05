@@ -6,6 +6,7 @@ from importlib import metadata
 import json
 from pathlib import Path, PurePosixPath
 import platform
+import pyexpat
 import re
 from runpy import run_path
 import shutil
@@ -14,6 +15,7 @@ import sqlite3
 import subprocess
 import sys
 import tarfile
+import _elementtree
 from urllib.request import urlopen
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
@@ -77,7 +79,9 @@ def copy_notices(stage, source):
     licenses = stage / "licenses"
     licenses.mkdir()
     shutil.copyfile(Path(sys.base_prefix) / "LICENSE.txt", licenses / "CPython.txt")
-    shutil.copyfile(source / "OpenSSL-3.5.9-LICENSE.txt", licenses / "OpenSSL-3.5.9.txt")
+    openssl_notice = f"OpenSSL-{ssl.OPENSSL_VERSION.split()[1]}-LICENSE.txt"
+    shutil.copyfile(source / openssl_notice, licenses / openssl_notice)
+    shutil.copyfile(Path(sys.base_prefix) / "DLLs/Expat-LICENSE.txt", licenses / "Expat.txt")
     for name in sorted(RUNTIME | {"pyinstaller"}):
         distribution = metadata.distribution(name)
         found = False
@@ -106,12 +110,24 @@ def copy_notices(stage, source):
 def inspect_payload(stage):
     paths = [path.relative_to(stage).as_posix().lower() for path in stage.rglob("*") if path.is_file()]
     banned = re.compile(r"(?i)mutagen|virtualkeyboard|qt6quick|qt6qml|ffmpeg\.exe|ffprobe\.exe|yt-dlp\.exe|deno\.exe|"
+                        r"(?:^|/)(?:api-ms-win-|ext-ms-win-|ucrtbase\.dll|lib(?:ssl|crypto)-3-x64\.dll)|"
                         r"(?:^|/)(?:tests?|__pycache__|eski versiyon\.zip)(?:/|$)|\.(?:sqlite3?|db|log|pfx|ini|ico)$")
     matches = [path for path in paths if banned.search(path)]
     if matches:
         raise ValueError(f"Unexpected distribution contents: {matches}")
     if not any(path.endswith("/platforms/qwindows.dll") for path in paths):
         raise ValueError("Windows Qt desktop platform plugin missing")
+    native_updates = json.loads((CONFIG / "toolchain.json").read_text(encoding="utf-8"))["native_updates"]
+    if pyexpat.EXPAT_VERSION != f"expat_{native_updates['expat']['version']}" or (
+        ssl.OPENSSL_VERSION.split()[1] != native_updates["openssl"]["version"]
+    ):
+        raise ValueError("Unexpected native runtime versions")
+    native_digests = {**native_updates["openssl"]["dlls"],
+                      "pyexpat.pyd": digest(Path(pyexpat.__file__)),
+                      "_elementtree.pyd": digest(Path(_elementtree.__file__))}
+    for name, expected in native_digests.items():
+        if digest(stage / "_internal" / name) != expected:
+            raise ValueError(f"Unexpected native DLL or extension: {name}")
     exe = stage / EXE
     with pefile.PE(str(exe)) as pe:
         info = pe.VS_FIXEDFILEINFO[0]
@@ -166,6 +182,7 @@ def assemble(stage, output, sources):
         wheel["role"] = "runtime" if name in RUNTIME else "bootloader" if name == "pyinstaller" else "build/test"
         wheel["license"] = dist.metadata.get("License-Expression") or dist.metadata.get("License") or "See package notices"
     runtime = {"python": platform.python_version(), "qt": qVersion(), "openssl": ssl.OPENSSL_VERSION,
+               "expat": pyexpat.EXPAT_VERSION,
                "sqlite": sqlite3.sqlite_version, "windows": platform.version(), "architecture": "x86_64"}
     write_json(stage / "component-inventory.json", {"runtime": runtime, "python_wheels": wheels,
                "upstream_downloads": ["FFmpeg", "FFprobe", "Deno", "yt-dlp standalone"],
@@ -173,7 +190,7 @@ def assemble(stage, output, sources):
                "native_files": [item for item in file_records(stage) if Path(item["path"]).suffix.lower() in {".dll", ".pyd", ".exe"}]})
     revision = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, check=True, capture_output=True, text=True).stdout.strip()
     source_inputs = [ROOT / "main.py", ROOT / "pyproject.toml", ROOT / "YouTubeDownloader.spec", ROOT / "build_release_windows.ps1",
-                     Path(__file__), *(ROOT / name for name in DOCS), *CONFIG.glob("*"),
+                     Path(__file__), ROOT / "scripts/windows_native_runtime.py", *(ROOT / name for name in DOCS), *CONFIG.glob("*"),
                      *(ROOT / "youtube_downloader").rglob("*.py")]
     manifest = {"version": VERSION, "platform": "windows-x64", "format": "PyInstaller one-directory", "runtime": runtime,
                 "toolchain": json.loads((CONFIG / "toolchain.json").read_text(encoding="utf-8")),

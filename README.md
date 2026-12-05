@@ -7,7 +7,7 @@ A desktop application for downloading authorized YouTube video, audio and playli
 ### Portable Windows x64
 
 1. Verify `YouTubeDownloader-v3.0.0-windows-x64.zip` against `SHA256SUMS.txt`, then extract the whole archive to a folder you can write to.
-2. Open `YouTubeDownloader.exe` from that folder with `_internal` beside it. The portable candidate uses the system [Microsoft Visual C++ v14 Redistributable x64](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist). Install the official prerequisite if the runtime is missing.
+2. Open `YouTubeDownloader.exe` from that folder with `_internal` beside it. If Windows reports a missing C++ runtime, install the official x64 prerequisite. [Microsoft Visual C++ v14 Redistributable x64](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist)
 3. Open Engine to check FFmpeg, FFprobe, Deno and the installed yt-dlp engines. Windows can install managed components directly from their approved upstream providers. Managed standalone yt-dlp installation requires GnuPG for checksum signature verification.
 
 The embedded engine is the default and supports the full app workflow. Standalone yt-dlp is opt-in and handles eligible direct transfers, with a pre-transfer fallback for workflows that need embedded processing. The queue runs one task at a time. Verified HTTP checkpoints are session-local and require a compatible source. The release verification report in the source repository records the Windows and Linux status.
@@ -25,7 +25,7 @@ python -m pip install -r requirements.txt
 python main.py
 ```
 
-Source requires Python 3.12–3.14 and desktop PySide6. Linux source compatibility is maintained. A native Linux package and end-to-end validation remain pending. For the locked Windows build use PowerShell 7 and `./build_release_windows.ps1`. The script uses a fresh directory under `release`, runs the test suite and generates the ZIP, hashes, inventory and companion source files.
+Source requires Python 3.12–3.14 and desktop PySide6. The initial public package is Windows x64, verified on Windows 11. Linux distribution is deferred. For a locked Windows build, install PowerShell 7, the MSVC v14.44 x64 build tools and Windows SDK, then run `./build_release_windows.ps1`. The script uses a fresh directory under `release`, applies the pinned CPython native updates, runs the test suite and generates the ZIP, hashes, inventory and companion source files.
 
 ## Türkçe
 
@@ -35,6 +35,6 @@ YouTube videolarını, ses dosyalarını ve oynatma listelerini indirmek için m
 2. Motor sayfasından FFmpeg, FFprobe, Deno ve yt-dlp durumuna bakın. Windows gerekli bileşenleri sağlayıcılardan doğrudan indirebilir. Yönetilen bağımsız yt-dlp kurulumunda imzayı doğrulamak için GnuPG gerekir.
 3. Bağlantıyı yapıştırıp analiz edin. Medya seçeneklerini seçerek indirin veya kuyruğa ekleyin. Sorun yaşarsanız Motor durumunu yenileyin ve kayıt klasörünü, boş alanı ve seçili formatı denetleyin. Uygulama güncellemesini Ayarlar’dan elle denetleyebilirsiniz.
 
-Gömülü motor varsayılandır. Bağımsız motor, uygun doğrudan aktarımlar için isteğe bağlıdır. Kuyruk görevleri sırayla çalışır. Devam etme, oturum içindeki doğrulanabilir HTTP aktarımlarıyla sınırlıdır. Windows mevcut `%LOCALAPPDATA%\YouTube-Downloader-V2` dizinindeki verileri yeniden kullanır. Pano takibi isteğe bağlıdır. Yerel tanılama bilgilerini paylaşıp paylaşmayacağınıza siz karar verirsiniz. Linux için kaynak kod desteği korunur. Yerel Linux paketi ve uçtan uca doğrulama bekliyor. [Üçüncü taraf lisansları](THIRD_PARTY_COMPONENTS.md)
+Gömülü motor varsayılandır. Bağımsız motor, uygun doğrudan aktarımlar için isteğe bağlıdır. Kuyruk görevleri sırayla çalışır. Devam etme, oturum içindeki doğrulanabilir HTTP aktarımlarıyla sınırlıdır. Windows mevcut `%LOCALAPPDATA%\YouTube-Downloader-V2` dizinindeki verileri yeniden kullanır. Pano takibi isteğe bağlıdır. Yerel tanılama bilgilerini paylaşıp paylaşmayacağınıza siz karar verirsiniz. İlk dağıtım Windows x64 içindir ve Windows 11’de doğrulandı. Linux dağıtımı ertelendi. [Üçüncü taraf lisansları](THIRD_PARTY_COMPONENTS.md)
 
 Yalnızca sahibi olduğunuz veya indirme izniniz bulunan içerikleri indirin. Geçerli mevzuata ve hizmet koşullarına uyun.

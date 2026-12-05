@@ -2,6 +2,10 @@
 
 Local preparation on `feature/v3-development` starts at Phase 10 commit `6b152c3ece8771a7b199a5e8db13c501d28b558c`. The project retains its MIT license, application data directory and storage schemas. Publication requires separate owner authorization.
 
+## Production preflight follow-up
+
+This report preserves the original Phase 11 evidence. The official Windows x64 package uses a subsequent build. The production review found OpenSSL 3.5.7 duplicates and Universal CRT files carried in from the build host. These files are now excluded and the build enforces native-library provenance. CPython 3.14.10 uses the official CPython OpenSSL 3.5.10 binaries. Its two XML extensions are rebuilt with Expat 2.11.0 from the CPython 3.14 backport because the embedded engine parses remote XML. The production build manifest records the exact inputs. The production release page carries the new artifact checksums and verification results. [OpenSSL Windows update](https://github.com/python/cpython/pull/162951) · [Expat backport](https://github.com/python/cpython/pull/162501)
+
 ## Reproducible Windows build
 
 Windows 11 x64 build 26300, PowerShell 7, CPython 3.14.10 from the official x64 NuGet package, Qt/PySide6 Essentials and Shiboken 6.12.1, PyInstaller 6.22.2 and hooks 2026.10, pytest 9.0.3, SQLite 3.50.4 and OpenSSL 3.5.9. The toolchain manifest pins the CPython archive SHA-256 `f54ba67c9951c3d773ea47d2bb095150c037c399f0423a968bcda22809241784`. The 24-wheel lock records PyPI filenames, origin, exact versions and digests. `pip check` passed. The build used freshly installed wheels and no Phase 10 overlay. [CPython release](https://www.python.org/downloads/release/python-31410/)
