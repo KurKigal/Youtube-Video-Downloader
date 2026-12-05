@@ -35,6 +35,10 @@ from .recovery import PartialCheckpoint, ResumeRejected, TransferRecovery
 # Retain the import name used by existing clients; cancellation has one shared type.
 DownloadCancelled = OperationCancelled
 
+_IN_PLACE_FIXUPS = frozenset({
+    "fixupstretched", "fixupm4a", "fixupm3u8", "fixupduplicatemoov", "fixuptimestamp", "fixupduration",
+})
+
 
 class YtDlpBackend:
     def __init__(self, dependencies: DependencyService | None = None, *,
@@ -99,6 +103,7 @@ class YtDlpBackend:
             token.check()
             final_records: list[tuple[Path, dict]] = []
             intermediates: set[Path] = set()
+            active_fixup: tuple[str, dict, Path] | None = None
             selection: FormatDecision | None = None
 
             def emit(progress):
@@ -114,11 +119,14 @@ class YtDlpBackend:
                 selection = decision
                 reporter.set_streams(decision.format_ids)
 
-            def remember_intermediate(value):
+            def remember_intermediate(value) -> Path | None:
                 if value:
                     path = Path(value)
                     if path.exists():
-                        intermediates.add(artifacts.record_created(path))
+                        path = artifacts.record_created(path)
+                        intermediates.add(path)
+                        return path
+                return None
 
             def progress_hook(data):
                 token.check()
@@ -131,17 +139,30 @@ class YtDlpBackend:
                 reporter.transfer(data)
 
             def postprocessor_hook(data):
+                nonlocal active_fixup
                 token.check()
                 reporter.postprocessing(data)
-                if not isinstance(data, Mapping) or data.get("status") != "started":
+                if not isinstance(data, Mapping):
                     return
+                status = data.get("status")
                 processor = str(data.get("postprocessor", "")).lower()
+                metadata = data.get("info_dict")
+                metadata = metadata if isinstance(metadata, dict) else {}
+                filename = metadata.get("filepath")
+                if status == "finished" and active_fixup is not None:
+                    expected, start_info, path = active_fixup
+                    active_fixup = None
+                    if processor == expected and metadata is start_info and filename == str(path):
+                        # FFmpeg replaces the checked private file atomically. Adopt its new
+                        # identity before another processor receives the same input path.
+                        artifacts.record_created(path, allow_replacement=True)
+                if status != "started":
+                    return
+                active_fixup = None
                 if any(kind in processor for kind in ("merger", "extractaudio", "convert", "fixup", "remux")):
-                    metadata = data.get("info_dict")
-                    metadata = metadata if isinstance(metadata, dict) else {}
-                    path = metadata.get("filepath")
-                    if isinstance(path, str):
-                        remember_intermediate(path)
+                    path = remember_intermediate(filename) if isinstance(filename, str) else None
+                    if path is not None and processor in _IN_PLACE_FIXUPS:
+                        active_fixup = processor, metadata, path
                     capacity.before_processing(metadata, source_paths=intermediates)
 
             def record_final(info):
@@ -157,6 +178,7 @@ class YtDlpBackend:
                 capacity = CapacityGuard(artifacts, request)
                 final_records.clear()
                 intermediates.clear()
+                active_fixup = None
                 selection = None
                 recovery = TransferRecovery(artifacts, request, media.url, token, previous,
                                             restarting=retrying or restart) if recovery_key is not None else None

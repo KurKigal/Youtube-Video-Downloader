@@ -227,6 +227,32 @@ def test_real_embedded_engine_accepts_in_place_ffmpeg_fixup(local_clip, tmp_path
     assert original.read_bytes() == before
 
 
+def test_real_embedded_engine_converts_m4a_after_in_place_fixup(local_clip, tmp_path, monkeypatch):
+    url, clip = local_clip
+    audio = clip.with_name("audio.m4a")
+    subprocess.run([
+        DependencyService().ffmpeg_path(), "-nostdin", "-v", "error", "-i", str(clip),
+        "-vn", "-c:a", "copy", "-movflags", "frag_keyframe+empty_moov", str(audio),
+    ], check=True, timeout=30)
+    original = audio.read_bytes()
+
+    class LocalDashAudioExtractor(yt_dlp.YoutubeDL):
+        def extract_info(self, url, download=True, **kwargs):
+            return self.process_ie_result({
+                "id": "local-dash-audio", "title": "DASH audio fixture", "webpage_url": url,
+                "url": url, "ext": "m4a", "container": "m4a_dash", "vcodec": "none", "acodec": "aac",
+            }, download=download)
+
+    monkeypatch.setattr(yt_dlp, "YoutubeDL", LocalDashAudioExtractor)
+    request = DownloadRequest(url.rsplit("/", 1)[0] + "/audio.m4a", tmp_path / "converted",
+                              MediaType.AUDIO, audio_format=AudioFormat.MP3)
+    result = YtDlpBackend(url_policy=local_fixture_policy).download(request)
+    assert result.success and result.output_validated, result.error_detail
+    assert result.output_path.suffix == ".mp3"
+    assert list(request.output_dir.iterdir()) == [result.output_path]
+    assert audio.read_bytes() == original
+
+
 def test_engine_declines_output_paths_that_upstream_would_expand(tmp_path, monkeypatch):
     monkeypatch.setenv("PHASE01_OUTPUT_TEST", "unintended")
     output_dir = tmp_path / "$PHASE01_OUTPUT_TEST"

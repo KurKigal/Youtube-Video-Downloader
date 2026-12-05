@@ -5,6 +5,7 @@ from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSpinBox, QVBoxLayout, QWidget,
 )
 
+from youtube_downloader import __version__
 from youtube_downloader.core.media_options import BITRATES
 from youtube_downloader.core.models import AudioFormat, MediaType
 from youtube_downloader.services.settings import VIDEO_HEIGHTS
@@ -21,6 +22,8 @@ class SettingsPage(QWidget):
     open_logs_requested = Signal()
     copy_diagnostics_requested = Signal()
     clear_logs_requested = Signal()
+    check_update_requested = Signal()
+    open_release_requested = Signal()
 
     def __init__(self):
         super().__init__()
@@ -102,6 +105,23 @@ class SettingsPage(QWidget):
             self.log_actions.append(action)
         desktop.addRow(actions)
 
+        updates = self._group(layout, m("Uygulama sürümü"))
+        updates.addRow(labeled(QLabel, f"YouTube Downloader {__version__}"))
+        self.check_update = labeled(QPushButton, m("Uygulama güncellemesini denetle"))
+        self.check_update.clicked.connect(self.check_update_requested)
+        self.open_release = labeled(QPushButton, m("Resmî sürüm sayfasını aç"))
+        self.open_release.clicked.connect(self.open_release_requested)
+        self.open_release.hide()
+        update_actions = ActionLayout()
+        update_actions.addWidget(self.check_update)
+        update_actions.addWidget(self.open_release)
+        updates.addRow(update_actions)
+        self.update_message = QLabel()
+        self.update_message.setWordWrap(True)
+        self.update_message.setObjectName("Muted")
+        self.update_message.hide()
+        updates.addRow(self.update_message)
+
         reset = self._group(layout, m("Ayarları sıfırla"))
         button = labeled(QPushButton, m("Varsayılan ayarları geri yükle"))
         button.clicked.connect(self.reset_requested)
@@ -177,3 +197,8 @@ class SettingsPage(QWidget):
     def feedback(self, message):
         bind(self.message, message)
         self.message.setVisible(bool(message))
+
+    def update_feedback(self, message, *, available=False):
+        bind(self.update_message, message)
+        self.update_message.show()
+        self.open_release.setVisible(available)

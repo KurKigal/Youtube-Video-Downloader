@@ -106,6 +106,7 @@ Global constraints: retain PySide6, current source and functionality; local-firs
 - Deliverables: provenance/SBOM/notices, platform artifacts, checksums/signature policy, upgrade and uninstall documentation, reviewed release candidate.
 - Risks/rollback: artifact substitution, Qt licensing gaps, AV heuristic false positives and updater downgrade. Promote exact verified digest, keep prior signed distribution; no destructive data downgrade.
 - Gate: reproducible clean builds or documented nondeterminism, native packaged smoke, license obligations fulfilled and owner publication approval.
+- The [Phase 11 report](../reports/PHASE_11_RELEASE_READINESS_REPORT.md) records the locked Windows candidate, corresponding-source files, native smoke evidence and independent publication gates.
 
 ## Separate audit recommendations
 

@@ -26,6 +26,7 @@ from youtube_downloader.core.models import (
 )
 from youtube_downloader.core.urls import normalize_youtube_url
 from youtube_downloader.services.analyzer import MediaAnalyzer
+from youtube_downloader.services.app_updates import ApplicationUpdates, RELEASE_PAGE
 from youtube_downloader.services.capacity import estimate_transfer
 from youtube_downloader.services.dependencies import DependencyService
 from youtube_downloader.services.diagnostics import Diagnostics, public_version
@@ -48,7 +49,8 @@ from youtube_downloader.ui.pages.settings_page import SettingsPage
 from youtube_downloader.ui.shell import ActivityPanel, DesktopShell
 from youtube_downloader.ui.themes import ThemeController, configure_application
 from youtube_downloader.ui.workers import (
-    AnalysisWorker, ComponentRepairOutcome, ComponentSnapshot, ComponentStatusOutcome, ComponentStatusWorker,
+    AnalysisWorker, ApplicationUpdateOutcome, ApplicationUpdateWorker, ComponentRepairOutcome, ComponentSnapshot,
+    ComponentStatusOutcome, ComponentStatusWorker,
     DependencyRepairWorker, DownloadWorker,
     HistoryOutcome, HistoryWorker, OperationKind, OperationOutcome, OperationState, QueueOutcome, QueueWorker,
 )
@@ -73,11 +75,12 @@ class MainWindow(QMainWindow):
 
     def __init__(self, queue_store: QueueStore | None = None, settings_store: SettingsStore | None = None):
         super().__init__()
-        bind(self, "YouTube Downloader V2", 'setWindowTitle')
+        self.setWindowTitle(f"YouTube Downloader v{__version__}")
         self.setMinimumSize(720, 560)
         self._history_pending = False
 
         self.dependencies = DependencyService()
+        self.application_updates = ApplicationUpdates()
         self.analyzer = MediaAnalyzer(self.dependencies)
         self.backend = YtDlpBackend(self.dependencies)
         self.repair_service = ManagedComponentService(self.dependencies)
@@ -161,6 +164,8 @@ class MainWindow(QMainWindow):
         self.settings_page.open_logs_requested.connect(self._open_logs)
         self.settings_page.copy_diagnostics_requested.connect(self._copy_diagnostics)
         self.settings_page.clear_logs_requested.connect(self._clear_logs)
+        self.settings_page.check_update_requested.connect(self._check_application_update)
+        self.settings_page.open_release_requested.connect(lambda: QDesktopServices.openUrl(QUrl(RELEASE_PAGE)))
         for action in self.settings_page.log_actions:
             action.setEnabled(self.diagnostics is not None)
         self.engine_page.standalone_option.clicked.connect(lambda checked: self._save_preference(
@@ -451,6 +456,16 @@ class MainWindow(QMainWindow):
         else:
             self.shell.set_readiness(m("Motor durumu bilinmiyor"))
 
+    def _check_application_update(self) -> None:
+        if not self._can_start_operation():
+            return
+        checking = m("Uygulama güncellemesi denetleniyor…")
+        self.settings_page.update_feedback(checking)
+        self.activity.begin(checking)
+        self._start_operation(OperationKind.REPAIR, lambda operation_id, token: ApplicationUpdateWorker(
+            self.application_updates, operation_id, token,
+        ))
+
     def _refresh_components(self, *, startup=False) -> None:
         if not self._can_start_operation():
             return
@@ -477,6 +492,7 @@ class MainWindow(QMainWindow):
             self._apply_download_defaults(changed)
         self.download_page.url_input.setEnabled(idle)
         self.download_page.paste_button.setEnabled(idle)
+        self.settings_page.check_update.setEnabled(idle)
         self.download_page.analyze_button.setEnabled(idle)
         self.download_page.options_card.setEnabled(idle)
         self.download_page.playlist_card.setEnabled(idle)
@@ -527,7 +543,9 @@ class MainWindow(QMainWindow):
             active.thread = thread
             worker = factory(active.operation_id, active.token)
             active.worker = worker
-            if self.queue_store is not None and not isinstance(worker, (QueueWorker, HistoryWorker, ComponentStatusWorker)):
+            if self.queue_store is not None and not isinstance(
+                worker, (QueueWorker, HistoryWorker, ComponentStatusWorker, ApplicationUpdateWorker)
+            ):
                 worker.runner = self.queue_store.runner
             self._sync_operation_controls()
             worker.moveToThread(thread)
@@ -648,7 +666,18 @@ class MainWindow(QMainWindow):
 
     def _present_operation_outcome(self, outcome: OperationOutcome) -> None:
         try:
-            if isinstance(outcome.payload, ComponentStatusOutcome):
+            if isinstance(outcome.payload, ApplicationUpdateOutcome):
+                latest = outcome.payload.available
+                if outcome.state is OperationState.FAILED:
+                    message = m("Uygulama güncellemesi denetlenemedi. Bağlantınızı kontrol edin ve daha sonra tekrar deneyin.")
+                elif outcome.state is OperationState.CANCELLED:
+                    message = m("İşlem iptal edildi")
+                else:
+                    message = m("Yeni uygulama sürümü var · {0}", latest) if latest else m("Uygulama güncel.")
+                self.settings_page.update_feedback(message, available=bool(latest))
+                self.activity.set_status(m("Etkin işlem yok"))
+                self.activity.set_item()
+            elif isinstance(outcome.payload, ComponentStatusOutcome):
                 payload = outcome.payload
                 self.activity.progress.setRange(0, 100)
                 self.activity.progress.reset()
@@ -1682,6 +1711,10 @@ class MainWindow(QMainWindow):
 
 
 def run_app() -> int:
+    if os.name == "nt":
+        # Deno can create a hard link to itself when Node.js is absent. The
+        # managed component store requires an independently owned executable.
+        os.environ["DENO_DISABLE_NODE_SHIM"] = "1"
     app = QApplication.instance() or QApplication([])
     configure_application(app)
     directory = DependencyService.user_data_dir()

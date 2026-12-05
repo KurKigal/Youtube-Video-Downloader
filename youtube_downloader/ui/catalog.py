@@ -527,6 +527,14 @@ ENGLISH = {
     'Yalnızca bu uygulamanın günlükleri silinsin mi?': 'Clear only this application’s logs?',
     'Günlükler temizlenemedi.': 'Could not clear the logs.',
     'Uygulama günlükleri temizlendi.': 'Application logs cleared.',
+    'Uygulama sürümü': 'Application version',
+    'Uygulama güncellemesini denetle': 'Check for application update',
+    'yt-dlp güncellemesini denetle': 'Check for yt-dlp update',
+    'Resmî sürüm sayfasını aç': 'Open official release page',
+    'Uygulama güncellemesi denetleniyor…': 'Checking for an application update…',
+    'Yeni uygulama sürümü var · {0}': 'New application version available · {0}',
+    'Uygulama güncel.': 'The application is up to date.',
+    'Uygulama güncellemesi denetlenemedi. Bağlantınızı kontrol edin ve daha sonra tekrar deneyin.': 'Could not check for an application update. Check your connection and try again later.',
 }
 
 URL_ERRORS = {

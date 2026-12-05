@@ -151,7 +151,8 @@ class StandaloneEngine:
     def transfer(self, url: str, options: dict, selected: dict, progress, record_final,
                  token: CancellationToken) -> dict:
         records = _TransferRecords(progress)
-        selector = f"all[format_id={selected['format_id']}][protocol={selected['protocol']}]"
+        # yt-dlp parses an unquoted numeric value as a number, even for format_id.
+        selector = f'all[format_id="{selected["format_id"]}"][protocol={selected["protocol"]}]'
         for field in ("height", "fps"):
             value = selected.get(field)
             if type(value) in {int, float} and math.isfinite(value) and 0 < value < 100000:

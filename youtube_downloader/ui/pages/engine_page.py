@@ -77,7 +77,7 @@ class EnginePage(QWidget):
 
         self.buttons = {}
         for key, caption in (
-            ("refresh", m("Durumu yenile")), ("check-engine", m("Güncellemeyi denetle")), ("yt-dlp", m("yt-dlp kur / güncelle")),
+            ("refresh", m("Durumu yenile")), ("check-engine", m("yt-dlp güncellemesini denetle")), ("yt-dlp", m("yt-dlp kur / güncelle")),
             ("FFmpeg", m("FFmpeg / FFprobe kur / onar")), ("Deno", m("Deno kur / onar")), ("rollback", m("Önceki seçime dön")),
         ):
             button = labeled(QPushButton, caption)

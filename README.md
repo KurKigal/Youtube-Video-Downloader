@@ -1,137 +1,40 @@
-# YouTube Downloader V2.0.2
+# YouTube Downloader 3.0.0
 
-## V3 Phase 00 audit
+## English
 
-The production baseline remains V2.0.2. Phase 00 adds documentation and offline
-characterization tests; it does not implement V3 or fix the documented defects.
-Start with [the Phase 00 report](docs/reports/PHASE_00_IMPLEMENTATION_REPORT.md),
-[test evidence and limitations](docs/reports/BASELINE_TEST_REPORT.md),
-[isolated development setup](docs/reports/DEVELOPMENT_ENVIRONMENT.md), and
-[the owner-provided roadmap](docs/roadmap/V3_ROADMAP.md).
-Confirmed output-collision and lifecycle findings must be reviewed before Phase 01.
+A desktop application for downloading authorized YouTube video, audio and playlists. V3 adds a persistent serial queue, selective retry, verified file publication, history, media options, and a bilingual desktop interface. [What changed in V3](CHANGELOG.md)
 
+### Portable Windows x64
 
-## V2.0.2 Patch
+1. Verify `YouTubeDownloader-v3.0.0-windows-x64.zip` against `SHA256SUMS.txt`, then extract the whole archive to a folder you can write to.
+2. Open `YouTubeDownloader.exe` from that folder with `_internal` beside it. The portable candidate uses the system [Microsoft Visual C++ v14 Redistributable x64](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist). Install the official prerequisite if the runtime is missing.
+3. Open Engine to check FFmpeg, FFprobe, Deno and the installed yt-dlp engines. Windows can install managed components directly from their approved upstream providers. Managed standalone yt-dlp installation requires GnuPG for checksum signature verification.
 
-- Deno otomatik kurulumunda `.sha256sum` dosyasının PowerShell biçiminde gelmesi desteklendi.
-- Checksum parser artık hash değerinin dosyanın ilk kelimesi olmasını varsaymıyor.
-- SHA-256 doğrulaması kaldırılmadı; geçersiz veya belirsiz checksum içeriği yine reddedilir.
+The embedded engine is the default and supports the full app workflow. Standalone yt-dlp is opt-in and handles eligible direct transfers, with a pre-transfer fallback for workflows that need embedded processing. The queue runs one task at a time. Verified HTTP checkpoints are session-local and require a compatible source. The release verification report in the source repository records the Windows and Linux status.
 
-## V2.0.1 Patch
+Enter a link, select Analyze, choose the media options and download or add it to the queue. For errors, refresh Engine status and check the output folder, free space and selected format. Missing subtitles or restricted media depend on the source. Application update checks are started manually in Settings and open the official release page on request. Engine updates are managed separately in Engine.
 
-- Windows'ta geçerli FFmpeg/FFprobe kurulumlarının yanlışlıkla eksik görünmesine neden olan sürüm kontrolü düzeltildi.
-- FFmpeg/FFprobe artık doğru `-version`, Deno ise `--version` argümanıyla doğrulanır.
-- Otomatik kurulum sonrasındaki doğrulama da aynı düzeltmeyi kullanır.
+Windows keeps queue, history, settings, components and diagnostic logs in the existing `%LOCALAPPDATA%\YouTube-Downloader-V2` directory. Upgrading the executable changes the version displayed in the app and reuses that directory. Deleting a portable program folder leaves the application data and downloaded media in their own locations. Clipboard monitoring is opt-in. The app sends media requests to providers, and downloading components or explicitly checking the application version contacts the listed upstream services. Technical sharing is under your control through the sanitized diagnostics action. Read the [third-party licenses and source provision](THIRD_PARTY_COMPONENTS.md).
 
-PySide6 arayüzlü, `yt-dlp` tabanlı Windows/Linux video ve ses indirici.
+Download only media you own or have permission to download, and follow applicable law and service terms. Browser access uses the explicitly selected local browser when the request needs it.
 
-V2; eski CustomTkinter sürümünün yeniden yazılmış, modüler ve daha sağlam sürümüdür. Eski kaynaklar `legacy/` altında korunur.
+### Source and build
 
-## Öne çıkanlar
-
-- Windows/Linux için tek codebase
-- PySide6 arayüz
-- Sabit YouTube `format_id` bağımlılığı olmadan dinamik kalite çözümleme
-- 4K/HDR/yüksek FPS formatlarını analiz etme
-- `Uyumlu MP4`, `En iyi kalite`, `Orijinale yakın` video profilleri
-- MP3, M4A, Opus, FLAC, WAV ve dönüştürmesiz ses seçenekleri
-- Playlist seçimi ve batch indirme
-- Retry / fragment retry / resume
-- İptal durumunu hatadan ayıran download state yönetimi
-- Chrome / Edge / Firefox / Brave cookie desteği
-- FFprobe ile çıktı doğrulama
-- Akıllı FFmpeg dönüşümü: yalnız uyumsuz stream gerektiğinde dönüştürülür
-- Deno + EJS desteği
-
-## Otomatik sistem bileşeni kurulumu
-
-Windows sürümü FFmpeg, FFprobe veya Deno bulunmadığında kullanıcıya otomatik kurulum sunar.
-
-Bileşenler:
-
-```text
-%LOCALAPPDATA%\YouTube-Downloader-V2\bin
-```
-
-altına kurulur. Yönetici izni ve sistem PATH değişikliği gerekmez.
-
-Kurulum akışı:
-
-1. Bileşen eksikliği tespit edilir.
-2. Kullanıcı `Otomatik Kur / Onar` seçer.
-3. Resmî/sağlayıcı kaynaktan ZIP ve SHA-256 checksum indirilir.
-4. Arşiv SHA-256 ile doğrulanır.
-5. `ffmpeg.exe`, `ffprobe.exe` ve/veya `deno.exe` kullanıcı-local klasöre kurulur.
-6. Binary, bileşene uygun sürüm argümanıyla (`-version` veya `--version`) çalıştırılarak doğrulanır.
-7. Bekleyen analiz/indirme otomatik tekrar denenebilir.
-
-FFmpeg işlemi gerçekten başarısız olursa eksik bileşen hatasından ayrı gösterilir. Hata penceresinde `Bileşenleri Onar`, `Tekrar Dene` ve teknik detay akışı bulunur.
-
-Üçüncü taraf bileşen ayrıntıları için `THIRD_PARTY_COMPONENTS.md` dosyasına bakın.
-
-## Gereksinimler — kaynak koddan çalıştırma
-
-- Python 3.12+
-- Windows'ta FFmpeg/FFprobe/Deno eksikse uygulama otomatik kurabilir.
-
-```bash
+```sh
 python -m pip install -r requirements.txt
 python main.py
 ```
 
-## Test
+Source requires Python 3.12–3.14 and desktop PySide6. Linux source compatibility is maintained. A native Linux package and end-to-end validation remain pending. For the locked Windows build use PowerShell 7 and `./build_release_windows.ps1`. The script uses a fresh directory under `release`, runs the test suite and generates the ZIP, hashes, inventory and companion source files.
 
-```bash
-python -m pytest
-```
+## Türkçe
 
-Windows release script'i, Windows `%TEMP%` izin sorunlarından etkilenmemek için pytest geçici klasörünü proje içinde oluşturur ve herhangi bir test başarısızsa build'i durdurur.
+YouTube videolarını, ses dosyalarını ve oynatma listelerini indirmek için masaüstü uygulaması. V3 sürümü kalıcı seri kuyruk, seçili öğeleri yeniden deneme, dosya doğrulaması, indirme geçmişi, gelişmiş medya seçenekleri ve Türkçe/İngilizce arayüz sunar. [V3 değişiklikleri](CHANGELOG.md)
 
-## Windows release build
+1. Windows x64 için `YouTubeDownloader-v3.0.0-windows-x64.zip` dosyasını `SHA256SUMS.txt` ile doğrulayın ve tamamını yazılabilir bir klasöre çıkarın. `_internal` klasörüyle aynı konumdaki `YouTubeDownloader.exe` dosyasını açın. Çalışma zamanı eksikse [Microsoft Visual C++ v14 Redistributable x64](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist) paketini resmî kaynaktan kurun.
+2. Motor sayfasından FFmpeg, FFprobe, Deno ve yt-dlp durumuna bakın. Windows gerekli bileşenleri sağlayıcılardan doğrudan indirebilir. Yönetilen bağımsız yt-dlp kurulumunda imzayı doğrulamak için GnuPG gerekir.
+3. Bağlantıyı yapıştırıp analiz edin. Medya seçeneklerini seçerek indirin veya kuyruğa ekleyin. Sorun yaşarsanız Motor durumunu yenileyin ve kayıt klasörünü, boş alanı ve seçili formatı denetleyin. Uygulama güncellemesini Ayarlar’dan elle denetleyebilirsiniz.
 
-PowerShell:
+Gömülü motor varsayılandır. Bağımsız motor, uygun doğrudan aktarımlar için isteğe bağlıdır. Kuyruk görevleri sırayla çalışır. Devam etme, oturum içindeki doğrulanabilir HTTP aktarımlarıyla sınırlıdır. Windows mevcut `%LOCALAPPDATA%\YouTube-Downloader-V2` dizinindeki verileri yeniden kullanır. Pano takibi isteğe bağlıdır. Yerel tanılama bilgilerini paylaşıp paylaşmayacağınıza siz karar verirsiniz. Linux için kaynak kod desteği korunur. Yerel Linux paketi ve uçtan uca doğrulama bekliyor. [Üçüncü taraf lisansları](THIRD_PARTY_COMPONENTS.md)
 
-```powershell
-.\.env\Scripts\Activate.ps1
-.\build_release_windows.ps1
-```
-
-Çıktı:
-
-```text
-release\YouTube-Downloader-V2-Windows-x64.zip
-```
-
-Default release ZIP'i FFmpeg/Deno binary'lerini gömmez; uygulama eksik bileşenleri ilk ihtiyaçta kullanıcı-local olarak kurabilir. İsterseniz exe yanına `bin/` klasörü koyup `ffmpeg.exe`, `ffprobe.exe`, `deno.exe` ile portable override da kullanabilirsiniz.
-
-## Mimari
-
-```text
-youtube_downloader/
-├── core/
-│   ├── errors.py
-│   ├── filenames.py
-│   ├── formats.py
-│   ├── humanize.py
-│   ├── models.py
-│   └── results.py
-├── services/
-│   ├── analyzer.py
-│   ├── compatibility.py
-│   ├── dependencies.py
-│   ├── dependency_repair.py
-│   ├── downloader.py
-│   ├── media_probe.py
-│   └── thumbnail.py
-└── ui/
-    ├── main_window.py
-    └── workers.py
-```
-
-## Sınırlar
-
-Uygulama kullanıcının normalde erişebildiği içeriklerle çalışmayı hedefler. DRM korumasını, yetkisiz private video erişimini veya kullanıcının sahip olmadığı üyelik erişimini aşmayı hedeflemez.
-
-## License
-
-Bkz. `LICENSE`.
+Yalnızca sahibi olduğunuz veya indirme izniniz bulunan içerikleri indirin. Geçerli mevzuata ve hizmet koşullarına uyun.

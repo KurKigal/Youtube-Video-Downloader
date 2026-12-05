@@ -5,6 +5,7 @@ import sys
 from time import monotonic, sleep
 
 import pytest
+from yt_dlp import YoutubeDL
 
 from youtube_downloader.core.errors import InvalidOutputError
 from youtube_downloader.core.operation import CancellationToken, OperationCancelled
@@ -79,3 +80,23 @@ def test_analysis_flags_keep_secrets_disabled_and_arguments_literal(monkeypatch)
     for args in calls:
         assert args[-2:] == ["--", url]
         assert "--no-plugin-dirs" in args and "--no-remote-components" in args
+
+
+def test_standalone_transfer_selects_numeric_format_ids_as_text(monkeypatch):
+    selected = {"format_id": "18", "protocol": "https", "height": 360, "fps": 25}
+
+    def run(args, _token, *, on_stdout, **_kwargs):
+        selector = args[args.index("--format") + 1]
+        with YoutubeDL({"quiet": True}) as ydl:
+            select = ydl.build_format_selector(selector)
+            assert list(select({"formats": [selected]})) == [selected]
+        on_stdout(b'FINAL "clip.mp4"\n')
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setattr("youtube_downloader.services.engine_adapter.run_owned", run)
+    engine = StandaloneEngine("fixture.exe", EngineConfig(), EngineRuntime())
+    options = {"paths": {"home": ".", "temp": "."}, "outtmpl": {"default": "%(id)s.%(ext)s"}}
+    final = []
+    engine.transfer("https://www.youtube.com/watch?v=abcdefghijk", options, selected,
+                    lambda _: None, final.append, CancellationToken())
+    assert final == [{**selected, "filepath": "clip.mp4"}]

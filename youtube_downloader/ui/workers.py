@@ -282,6 +282,30 @@ class ComponentStatusWorker(_OperationWorker):
                 message=redact_technical_detail(exc), startup=self.startup))
 
 
+@dataclass(frozen=True, slots=True)
+class ApplicationUpdateOutcome:
+    available: str | None = None
+
+
+class ApplicationUpdateWorker(_OperationWorker):
+    def __init__(self, updates, operation_id, token):
+        super().__init__(OperationKind.REPAIR, operation_id, token)
+        self.updates = updates
+
+    @Slot()
+    def run(self) -> None:
+        if not self._begin_run():
+            return
+        try:
+            version = self.updates.check(self.token)
+            self.token.check()
+            self._settle(OperationState.COMPLETED, ApplicationUpdateOutcome(version))
+        except OperationCancelled:
+            self._settle(OperationState.CANCELLED, ApplicationUpdateOutcome())
+        except Exception:
+            self._settle(OperationState.FAILED, ApplicationUpdateOutcome())
+
+
 class DependencyRepairWorker(_OperationWorker):
     def __init__(self, service: DependencyRepairService, components: set[str],
                  operation_id: str | None = None, token: CancellationToken | None = None, *, refresh=None):

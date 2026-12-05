@@ -133,7 +133,7 @@ class AttemptArtifacts:
             raise ArtifactError("Attempt directory changed during the operation")
 
     def file(self, path: Path, *, after_move: bool = False) -> Path:
-        path = self.record_created(path, after_move=after_move)
+        path = self.record_created(path, allow_replacement=after_move)
         if path.stat(follow_symlinks=False).st_size <= 0:
             raise ArtifactError("Completed artifact is empty")
         if (path.name.lower().endswith((".part", ".ytdl", ".tmp", ".temp"))
@@ -144,7 +144,7 @@ class AttemptArtifacts:
             raise ArtifactError("A metadata, image or subtitle sidecar is not completed media")
         return path
 
-    def record_created(self, path: Path, *, after_move: bool = False) -> Path:
+    def record_created(self, path: Path, *, allow_replacement: bool = False) -> Path:
         """Record an upstream-reported file in this initially empty private root.
 
         Recording an intermediate establishes cleanup ownership, not completion.
@@ -162,10 +162,9 @@ class AttemptArtifacts:
             raise ArtifactError("Completed artifact is not a regular file")
         identity = (value.st_dev, value.st_ino)
         previous = self._owned.get(path)
-        # yt-dlp can legitimately replace a transfer file in place during an
-        # FFmpeg fixup. Only its final after_move notification can adopt that
-        # new inode. Validation and cleanup continue to require that identity.
-        if previous is not None and previous != identity and not after_move:
+        # Callers can adopt a new identity at an authoritative yt-dlp event.
+        # Validation and cleanup continue to require that identity.
+        if previous is not None and previous != identity and not allow_replacement:
             raise ArtifactError("Owned artifact was substituted")
         if previous != identity and value.st_nlink != 1:
             raise ArtifactError("Artifact aliases a pre-existing file")
