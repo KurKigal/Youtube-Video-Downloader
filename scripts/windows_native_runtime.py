@@ -61,28 +61,34 @@ def update_runtime(toolchain, work, cache):
     dll_dir.mkdir(parents=True)
     python = stage_archive(toolchain["cpython_source"], work, cache, (
         "Include", "PC/pyconfig.h", "Modules/pyexpat.c", "Modules/_elementtree.c",
-        "Modules/clinic/pyexpat.c.h", "Modules/clinic/_elementtree.c.h",
+        "Modules/clinic/pyexpat.c.h", "Modules/clinic/_elementtree.c.h", "Modules/_zstd",
     ))
     expat = stage_archive(toolchain["expat"], work, cache, ("Modules/expat",)) / "Modules/expat"
+    zstd = stage_archive(toolchain["zstd"], work, cache, ("lib", "LICENSE"))
     openssl = stage_archive(toolchain["openssl"], work, cache, ("amd64",)) / "amd64"
     environment = compiler_environment(toolchain["msvc"])
     compiler = Path(environment["VCToolsInstallDir"]) / "bin/Hostx64/x64/cl.exe"
     shutil.copyfile(expat / "COPYING", dll_dir / "Expat-LICENSE.txt")
+    shutil.copyfile(zstd / "LICENSE", dll_dir / "Zstandard-LICENSE.txt")
     for library, digest in toolchain["openssl"]["dlls"].items():
         with (openssl / library).open("rb") as stream:
             if file_digest(stream, "sha256").hexdigest() != digest:
                 raise ValueError(f"OpenSSL DLL hash mismatch: {library}")
         shutil.copyfile(openssl / library, dll_dir / library)
 
-    includes = (python / "PC", python / "Include", python / "Include/internal", expat)
-    for module, sources in (
-        ("pyexpat", ["/DPYEXPAT_EXPORTS", *(str(expat / name) for name in ("xcs.c", "xmlparse.c", "xmlrole.c", "xmltok.c"))]),
-        ("_elementtree", []),
+    includes = (python / "PC", python / "Include", python / "Include/internal", expat, zstd / "lib")
+    expat_sources = [expat / name for name in ("xcs.c", "xmlparse.c", "xmlrole.c", "xmltok.c")]
+    zstd_sources = sorted((python / "Modules/_zstd").glob("*.c"))
+    for part in ("common", "compress", "decompress", "dictBuilder"):
+        zstd_sources.extend(sorted((zstd / "lib" / part).glob("*.c")))
+    for module, sources, defines in (
+        ("pyexpat", [python / "Modules/pyexpat.c", *expat_sources], ["/DPYEXPAT_EXPORTS", "/DXML_STATIC"]),
+        ("_elementtree", [python / "Modules/_elementtree.c"], ["/DXML_STATIC"]),
+        ("_zstd", zstd_sources, ["/DWIN32", "/DZSTD_MULTITHREAD=1", "/DZSTD_DISABLE_ASM=1"]),
     ):
         subprocess.run([
             compiler, "/nologo", "/LD", "/MD", "/O2", "/utf-8", "/Brepro", "/D_CRT_SECURE_NO_WARNINGS",
-            "/DPy_BUILD_CORE_MODULE", "/DXML_STATIC", *(f"/I{path}" for path in includes),
-            str(python / "Modules" / f"{module}.c"), *sources,
+            "/DPy_BUILD_CORE_MODULE", *defines, *(f"/I{path}" for path in includes), *sources,
             "/link", "/Brepro", str(Path(sys.base_prefix) / "libs/python314.lib"), f"/OUT:{dll_dir / (module + '.pyd')}",
         ], cwd=work, env=environment, check=True)
 

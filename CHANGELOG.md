@@ -7,7 +7,7 @@
 - The persistent serial queue and separate download history recover verifiable work after restart. Clearing history leaves downloaded files in place.
 - FFmpeg handles compatible MP4 conversion, audio bitrate, subtitle embedding and metadata. Separate captions and thumbnail files retain their own publication records.
 - The desktop adds Turkish and English, Light/Dark/System themes, keyboard navigation, opt-in clipboard and tray actions, localized notifications and sanitized local diagnostics.
-- The Windows x64 portable distribution uses a locked dependency set, OpenSSL 3.5.10 and Expat 2.11.0, with notices, matching source materials and SHA-256 checksums. Settings can check the official application release on request.
+- The Windows x64 portable distribution uses a locked dependency set, OpenSSL 3.5.10, Expat 2.11.0 and Zstandard 1.6.0, with notices, matching source materials and SHA-256 checksums. Settings can check the official application release on request.
 
 ### Türkçe özet
 
@@ -15,7 +15,7 @@
 - Kalıcı seri kuyruk ve ayrı geçmiş, doğrulanabilen işleri yeniden başlatma sonrasında korur. Oynatma listelerinde seçili öğeleri yeniden deneme desteklenir.
 - Video ve ses profilleri, bit hızı, altyazı, metadata ve küçük resim seçenekleri genişletildi. Varsayılan gömülü motora ek olarak uygun aktarımlar için isteğe bağlı bağımsız yt-dlp kullanılabilir.
 - Türkçe ve İngilizce arayüz, üç tema, klavye kısayolları, isteğe bağlı pano ve tepsi, masaüstü bildirimleri ve temizlenmiş tanılama özeti eklendi.
-- Windows x64 taşınabilir paketinde bağımlılıklar sabitlendi ve OpenSSL 3.5.10 ile Expat 2.11.0 kullanıldı. Uygulama sürümü Ayarlar’dan, motor sürümü Motor sayfasından denetlenebilir.
+- Windows x64 taşınabilir paketinde bağımlılıklar sabitlendi ve OpenSSL 3.5.10, Expat 2.11.0 ve Zstandard 1.6.0 kullanıldı. Uygulama sürümü Ayarlar’dan, motor sürümü Motor sayfasından denetlenebilir.
 
 ## 2.0.2
 

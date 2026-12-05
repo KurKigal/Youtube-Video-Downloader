@@ -1,6 +1,7 @@
 """Assemble and verify the portable Windows candidate and its source materials."""
 
 from argparse import ArgumentParser
+from compression import zstd
 from hashlib import file_digest
 from importlib import metadata
 import json
@@ -16,6 +17,7 @@ import subprocess
 import sys
 import tarfile
 import _elementtree
+import _zstd
 from urllib.request import urlopen
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
@@ -82,6 +84,7 @@ def copy_notices(stage, source):
     openssl_notice = f"OpenSSL-{ssl.OPENSSL_VERSION.split()[1]}-LICENSE.txt"
     shutil.copyfile(source / openssl_notice, licenses / openssl_notice)
     shutil.copyfile(Path(sys.base_prefix) / "DLLs/Expat-LICENSE.txt", licenses / "Expat.txt")
+    shutil.copyfile(Path(sys.base_prefix) / "DLLs/Zstandard-LICENSE.txt", licenses / "Zstandard.txt")
     for name in sorted(RUNTIME | {"pyinstaller"}):
         distribution = metadata.distribution(name)
         found = False
@@ -120,11 +123,13 @@ def inspect_payload(stage):
     native_updates = json.loads((CONFIG / "toolchain.json").read_text(encoding="utf-8"))["native_updates"]
     if pyexpat.EXPAT_VERSION != f"expat_{native_updates['expat']['version']}" or (
         ssl.OPENSSL_VERSION.split()[1] != native_updates["openssl"]["version"]
+        or zstd.zstd_version != native_updates["zstd"]["version"]
     ):
         raise ValueError("Unexpected native runtime versions")
     native_digests = {**native_updates["openssl"]["dlls"],
                       "pyexpat.pyd": digest(Path(pyexpat.__file__)),
-                      "_elementtree.pyd": digest(Path(_elementtree.__file__))}
+                      "_elementtree.pyd": digest(Path(_elementtree.__file__)),
+                      "_zstd.pyd": digest(Path(_zstd.__file__))}
     for name, expected in native_digests.items():
         if digest(stage / "_internal" / name) != expected:
             raise ValueError(f"Unexpected native DLL or extension: {name}")
@@ -182,7 +187,7 @@ def assemble(stage, output, sources):
         wheel["role"] = "runtime" if name in RUNTIME else "bootloader" if name == "pyinstaller" else "build/test"
         wheel["license"] = dist.metadata.get("License-Expression") or dist.metadata.get("License") or "See package notices"
     runtime = {"python": platform.python_version(), "qt": qVersion(), "openssl": ssl.OPENSSL_VERSION,
-               "expat": pyexpat.EXPAT_VERSION,
+               "expat": pyexpat.EXPAT_VERSION, "zstd": zstd.zstd_version,
                "sqlite": sqlite3.sqlite_version, "windows": platform.version(), "architecture": "x86_64"}
     write_json(stage / "component-inventory.json", {"runtime": runtime, "python_wheels": wheels,
                "upstream_downloads": ["FFmpeg", "FFprobe", "Deno", "yt-dlp standalone"],

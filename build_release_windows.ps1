@@ -50,12 +50,12 @@ $nativeArguments = @('-I', (Join-Path $ProjectRoot 'scripts/windows_native_runti
 if ($NativeCache) { $nativeArguments += @('--cache', $NativeCache) }
 Invoke-Checked $bootstrap $nativeArguments
 # The staging interpreter must exit before replacing the OpenSSL DLLs it loaded.
-foreach ($file in 'libcrypto-3.dll', 'libssl-3.dll', 'pyexpat.pyd', '_elementtree.pyd', 'Expat-LICENSE.txt') {
+foreach ($file in 'libcrypto-3.dll', 'libssl-3.dll', 'pyexpat.pyd', '_elementtree.pyd', '_zstd.pyd', 'Expat-LICENSE.txt', 'Zstandard-LICENSE.txt') {
     Copy-Item -LiteralPath (Join-Path $nativeBuild "runtime/$file") -Destination (Join-Path $base "tools/DLLs/$file")
 }
-$nativeActual = & $bootstrap -I -c 'import ssl, pyexpat, _elementtree; from xml.etree.ElementTree import fromstring; assert fromstring("<root/>").tag == "root"; print(ssl.OPENSSL_VERSION.split()[1], pyexpat.EXPAT_VERSION)'
-$nativeExpected = "$($toolchain.native_updates.openssl.version) expat_$($toolchain.native_updates.expat.version)"
-if ($LASTEXITCODE -ne 0 -or $nativeActual -cne $nativeExpected) { throw 'Native runtime version or XML smoke mismatch.' }
+$nativeActual = & $bootstrap -I -c 'import ssl, pyexpat, _elementtree; from compression import zstd; from xml.etree.ElementTree import fromstring; assert fromstring("<root/>").tag == "root"; assert zstd.decompress(zstd.compress(b"sample")) == b"sample"; print(ssl.OPENSSL_VERSION.split()[1], pyexpat.EXPAT_VERSION, zstd.zstd_version)'
+$nativeExpected = "$($toolchain.native_updates.openssl.version) expat_$($toolchain.native_updates.expat.version) $($toolchain.native_updates.zstd.version)"
+if ($LASTEXITCODE -ne 0 -or $nativeActual -cne $nativeExpected) { throw 'Native runtime version or smoke mismatch.' }
 Write-Output "Verified runtime $nativeActual"
 $venv = Join-Path $OutputDirectory 'env'
 Invoke-Checked $bootstrap @('-I', '-m', 'venv', $venv)
